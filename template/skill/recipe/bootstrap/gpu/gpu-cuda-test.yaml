@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nail-soup-cuda-test
+  namespace: kube-system
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 240
+  runtimeClassName: nvidia
+  nodeSelector:
+    nail-soup.io/nvidia-gpu: 'true'
+  containers:
+    - name: cuda
+      image: nvcr.io/nvidia/k8s/cuda-sample@sha256:59261e419d6d48a772aad5bb213f9f1588fcdb042b115ceb7166c89a51f03363
+      command: [bash, -ec]
+      args:
+        - nvidia-smi; /cuda-samples/sample -gpu -benchmark -numbodies=16384
+      resources:
+        limits:
+          nvidia.com/gpu: 1
+      env:
+        - name: NVIDIA_DRIVER_CAPABILITIES
+          value: compute,utility

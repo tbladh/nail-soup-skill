@@ -1,0 +1,66 @@
+---
+- name: Prepare Grafana identity integration with verified recovery
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - groups.control | length == 1
+          - grafana_sso_config is defined
+          - grafana_sso_ca_file is defined
+          - backup_filesystem_uuid is defined
+    - ansible.builtin.command: findmnt -rn -o UUID --mountpoint /srv/nail-soup-backup
+      register: grafana_backup_mount
+      changed_when: false
+      failed_when: grafana_backup_mount.stdout != backup_filesystem_uuid
+    - ansible.builtin.copy:
+        src: ../home-access/home-access-backup.py
+        dest: /usr/local/lib/home-access-backup.py
+        owner: root
+        mode: '0700'
+    - ansible.builtin.copy:
+        src: observability-backup.py
+        dest: /usr/local/lib/nail-soup-observability-backup.py
+        owner: root
+        mode: '0700'
+    - name: Verify identity recovery before registering the client
+      ansible.builtin.command: systemctl start home-access-backup.service
+    - name: Verify Grafana data and native recovery before changing authentication
+      ansible.builtin.command: python3 /usr/local/lib/nail-soup-observability-backup.py --component grafana
+    - ansible.builtin.file:
+        path: /usr/local/lib/home-grafana-sso
+        state: directory
+        owner: root
+        mode: '0700'
+    - ansible.builtin.copy:
+        src: '{{ item }}'
+        dest: '/usr/local/lib/home-grafana-sso/{{ item }}'
+        owner: root
+        mode: '0600'
+      loop: [grafana_sso.py, grafana-client.py]
+    - ansible.builtin.copy:
+        src: '{{ grafana_sso_config }}'
+        dest: /usr/local/lib/home-grafana-sso/policy.json
+        owner: root
+        mode: '0600'
+    - ansible.builtin.copy:
+        src: '{{ grafana_sso_ca_file }}'
+        dest: /usr/local/lib/home-grafana-sso/ca.crt
+        owner: root
+        mode: '0600'
+    - ansible.builtin.command:
+        argv: [python3, /usr/local/lib/home-grafana-sso/grafana-client.py, --policy, /usr/local/lib/home-grafana-sso/policy.json, --ca, /usr/local/lib/home-grafana-sso/ca.crt]
+    - name: Preserve the registered client and matching delivery credential together
+      ansible.builtin.command: systemctl start home-access-backup.service
+
+- import_playbook: component-update.yml
+  vars:
+    observability_component: grafana
+
+- name: Preserve the applied Grafana configuration and credential
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.command: python3 /usr/local/lib/nail-soup-observability-backup.py --component grafana

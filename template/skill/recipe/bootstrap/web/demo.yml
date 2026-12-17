@@ -1,0 +1,167 @@
+---
+- name: Deploy and verify a replicated LAN test service
+  hosts: control
+  gather_facts: false
+  become: true
+  vars:
+    demo_hostname: nail-soup-demo.local
+  tasks:
+    - name: Require one control-plane host and a local hostname
+      ansible.builtin.assert:
+        that:
+          - groups['control'] | length == 1
+          - demo_hostname is match('^[a-z0-9][a-z0-9-]*\.local$')
+
+    - name: Wait for the default ingress and cluster DNS
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, -n, kube-system, rollout, status, "deployment/{{ item }}", --timeout=180s]
+      loop: [traefik, coredns]
+      register: system_deployment
+      until: system_deployment.rc == 0
+      retries: 5
+      delay: 5
+      changed_when: false
+
+    - name: Apply the two-replica test service
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, apply, -f, '-']
+        stdin: "{{ lookup('ansible.builtin.template', 'demo-app.yaml.j2') }}"
+      register: applied
+      changed_when: applied.stdout_lines | reject('search', 'unchanged$') | list | length > 0
+
+    - name: Wait for both app replicas
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, -n, platform-system, rollout, status, deployment/echo, --timeout=180s]
+      changed_when: false
+
+    - name: Install the Avahi address publisher
+      ansible.builtin.apt:
+        name: avahi-utils
+        state: present
+
+    - name: Remove a static alias entry that would duplicate reverse DNS
+      ansible.builtin.lineinfile:
+        path: /etc/avahi/hosts
+        regexp: '^[^\s#]+[ \t]+{{ demo_hostname | regex_escape }}([ \t]|$)'
+        state: absent
+      notify: Reload Avahi
+
+    - name: Define the forward-only multicast DNS alias service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/platform-system-mdns.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Nail Soup demonstration multicast DNS
+          Requires=avahi-daemon.service
+          After=avahi-daemon.service
+
+          [Service]
+          User=nobody
+          ExecStart=/usr/bin/avahi-publish --address --no-reverse {{ demo_hostname }} {{ node_ipv4 }}
+          Restart=on-failure
+          RestartSec=2
+
+          [Install]
+          WantedBy=multi-user.target
+      register: mdns_unit
+
+    - name: Publish the hostname before testing from the controller
+      ansible.builtin.meta: flush_handlers
+
+    - name: Start advertising the app hostname on the local link
+      when: publish_mdns | default(true) | bool
+      ansible.builtin.systemd_service:
+        name: platform-system-mdns.service
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if mdns_unit.changed else 'started' }}"
+
+    - name: Verify the app through the controller's resolver and ingress
+      when: publish_mdns | default(true) | bool
+      ansible.builtin.uri:
+        url: "http://{{ demo_hostname }}/"
+        use_proxy: false
+        timeout: 4
+        return_content: true
+      delegate_to: localhost
+      become: false
+      register: lan_response
+      until: "lan_response.status == 200 and 'Hostname: echo-' in lan_response.content"
+      retries: 20
+      delay: 2
+
+    - name: Verify request continuity during pod replacement
+      when:
+        - publish_mdns | default(true) | bool
+        - verify_failover | default(false) | bool
+      block:
+        - name: Identify a running test pod
+          ansible.builtin.command:
+            argv: [/usr/local/bin/k3s, kubectl, -n, platform-system, get, pods, -l, app=echo, -o, 'jsonpath={.items[0].metadata.name}']
+          register: pod_to_replace
+          changed_when: false
+
+        - name: Start sampling the app from the controller
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import sys, time, urllib.error, urllib.request
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                deadline = time.monotonic() + 30
+                hosts, failures, count = set(), [], 0
+                while time.monotonic() < deadline:
+                    try:
+                        with opener.open(sys.argv[1], timeout=2) as response:
+                            line = next(row for row in response.read().decode().splitlines() if row.startswith('Hostname: echo-'))
+                            hosts.add(line.split(': ', 1)[1])
+                            count += 1
+                    except (OSError, StopIteration, urllib.error.URLError) as error:
+                        failures.append(str(error))
+                    time.sleep(0.25)
+                print(f'{count} successful requests, {len(failures)} failures. Replicas: {", ".join(sorted(hosts))}')
+                if failures or len(hosts) < 2 or sys.argv[2] not in hosts:
+                    sys.exit(f'Incomplete continuity test. First errors: {failures[:3]}')
+              - "http://{{ demo_hostname }}/"
+              - "{{ pod_to_replace.stdout }}"
+          delegate_to: localhost
+          become: false
+          async: 45
+          poll: 0
+          register: sampling
+          changed_when: false
+
+        - name: Give the sampler time to observe the original replicas
+          ansible.builtin.pause:
+            seconds: 5
+
+        - name: Delete one demo replica and let Kubernetes replace it
+          ansible.builtin.command:
+            argv: [/usr/local/bin/k3s, kubectl, -n, platform-system, delete, pod, "{{ pod_to_replace.stdout }}", --timeout=60s]
+
+        - name: Confirm the deployment has two ready replicas again
+          ansible.builtin.command:
+            argv: [/usr/local/bin/k3s, kubectl, -n, platform-system, rollout, status, deployment/echo, --timeout=90s]
+          changed_when: false
+
+        - name: Read the HTTP continuity results
+          ansible.builtin.async_status:
+            jid: "{{ sampling.ansible_job_id }}"
+          delegate_to: localhost
+          become: false
+          register: sample_result
+          until: sample_result.finished
+          retries: 24
+          delay: 2
+
+        - name: Report the HTTP continuity results
+          ansible.builtin.debug:
+            var: sample_result.stdout
+
+  handlers:
+    - name: Reload Avahi
+      ansible.builtin.systemd_service:
+        name: avahi-daemon
+        state: reloaded

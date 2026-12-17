@@ -1,0 +1,87 @@
+---
+- name: Deploy the shared LAN AI gateway and chat interface
+  hosts: control
+  become: true
+  gather_facts: false
+  vars:
+    ai_deploy_webui: false
+    ai_credentials_file: '{{ playbook_dir }}/../../.local/ai-gateway/credentials.json'
+    ai_credentials: "{{ lookup('file', ai_credentials_file) | from_json }}"
+  tasks:
+    - name: Load the selected gateway configuration
+      ansible.builtin.include_vars:
+        file: "{{ ai_gateway_config | default(playbook_dir + '/../../config/ai-gateway.json') }}"
+    - assert:
+        that:
+          - groups['control'] | length == 1
+          - (apps_domain | default('apps.home.arpa')) is match('^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$')
+          - (apps_domain | default('apps.home.arpa')) | length <= 248
+          - ai_backends | length > 0
+          - ai_backend_cidrs | length > 0
+    - import_tasks: ai-tokenizers.tasks.yml
+    - name: Prepare protected bootstrap credentials on the controller
+      command: python3 {{ playbook_dir }}/ai-secrets.py
+      delegate_to: localhost
+      become: false
+      changed_when: false
+    - name: Create the platform namespace
+      command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-ai, -f, '-']
+        stdin: '{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"home-ai"}}'
+    - name: Install the scoped container AppArmor profile
+      copy:
+        src: '{{ playbook_dir }}/ai-container.apparmor'
+        dest: /etc/apparmor.d/home-ai-container
+        mode: '0644'
+    - name: Load the profile without changing host-wide confinement
+      command: apparmor_parser -r -W /etc/apparmor.d/home-ai-container
+      changed_when: false
+    - name: Install separate database and gateway credentials
+      command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-ai, -f, '-']
+        stdin: '{{ item | to_json }}'
+      loop:
+        - apiVersion: v1
+          kind: Secret
+          metadata: {name: postgres, namespace: home-ai}
+          stringData:
+            POSTGRES_PASSWORD: '{{ ai_credentials.postgres_password }}'
+        - apiVersion: v1
+          kind: Secret
+          metadata: {name: litellm, namespace: home-ai}
+          stringData:
+            DATABASE_URL: 'postgresql://litellm:{{ ai_credentials.postgres_password }}@postgres:5432/litellm'
+            LITELLM_MASTER_KEY: '{{ ai_credentials.master_key }}'
+            LITELLM_SALT_KEY: '{{ ai_credentials.salt_key }}'
+            UI_USERNAME: admin
+            UI_PASSWORD: '{{ ai_credentials.litellm_ui_password }}'
+      no_log: true
+    - name: Install only the scoped UI key in Open WebUI
+      when: ai_deploy_webui | bool
+      command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-ai, -f, '-']
+        stdin: '{{ webui_secret | to_json }}'
+      vars:
+        webui_secret:
+          apiVersion: v1
+          kind: Secret
+          metadata: {name: open-webui, namespace: home-ai}
+          stringData:
+            OPENAI_API_KEY: '{{ ai_credentials.webui_api_key }}'
+            WEBUI_SECRET_KEY: '{{ ai_credentials.webui_secret_key }}'
+            WEBUI_ADMIN_EMAIL: '{{ ai_chat_admin_email | mandatory }}'
+            WEBUI_ADMIN_PASSWORD: '{{ ai_credentials.chat_password }}'
+      no_log: true
+    - name: Validate the complete manifest against the API
+      command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-ai, --dry-run=server, -f, '-']
+        stdin: "{{ lookup('template', 'ai-gateway.yaml.j2') }}"
+      changed_when: false
+    - name: Apply the pinned platform release
+      command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-ai, -f, '-']
+        stdin: "{{ lookup('template', 'ai-gateway.yaml.j2') }}"
+    - name: Wait for the database and gateway
+      command: k3s kubectl -n home-ai rollout status deployment/{{ item }} --timeout=300s
+      loop: '{{ ["postgres", "litellm"] + (["open-webui"] if ai_deploy_webui | bool else []) }}'
+      changed_when: false

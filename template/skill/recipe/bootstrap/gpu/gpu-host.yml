@@ -1,0 +1,57 @@
+---
+- name: Install the signed NVIDIA compute stack on selected nodes
+  hosts: "{{ gpu_hosts | default('workers') }}"
+  become: true
+  any_errors_fatal: true
+  vars:
+    nvidia_driver_version: 580.196.07-0ubuntu0.26.04.1
+    nvidia_module_version: 7.0.0-48.48
+    nvidia_kernel: 7.0.0-48-generic
+    nvidia_toolkit_version: 1.20.2-1
+  tasks:
+    - name: Require explicit GPU selection and the validated kernel
+      assert:
+        that:
+          - inventory_hostname in groups.get('workers', []) + groups['control']
+          - nvidia_gpu_enabled | default(false) | bool
+          - ansible_facts.kernel == nvidia_kernel
+          - ansible_facts.architecture == 'x86_64'
+    - name: Install signed modules and headless compute libraries without DKMS
+      apt:
+        update_cache: true
+        install_recommends: false
+        name:
+          - 'linux-modules-nvidia-580-server-open-{{ nvidia_kernel }}={{ nvidia_module_version }}'
+          - 'linux-modules-nvidia-580-server-open-generic={{ nvidia_module_version }}'
+          - 'nvidia-headless-no-dkms-580-server-open={{ nvidia_driver_version }}'
+          - 'nvidia-utils-580-server={{ nvidia_driver_version }}'
+    - name: Obtain the NVIDIA repository signing key over HTTPS
+      get_url:
+        url: https://nvidia.github.io/libnvidia-container/gpgkey
+        checksum: sha256:c880576d6cf75a48e5027a871bac70fd0421ab07d2b55f30877b21f1c87959c9
+        dest: /usr/share/keyrings/nvidia-container-toolkit.asc
+        mode: '0644'
+    - name: Configure only the stable signed NVIDIA repository
+      copy:
+        dest: /etc/apt/sources.list.d/nvidia-container-toolkit.list
+        mode: '0644'
+        content: "deb [arch=amd64 signed-by=/usr/share/keyrings/nvidia-container-toolkit.asc] https://nvidia.github.io/libnvidia-container/stable/deb/amd64 /\n"
+    - name: Install the pinned NVIDIA runtime and toolkit
+      apt:
+        update_cache: true
+        install_recommends: false
+        name:
+          - 'nvidia-container-toolkit={{ nvidia_toolkit_version }}'
+          - 'nvidia-container-toolkit-base={{ nvidia_toolkit_version }}'
+          - 'libnvidia-container-tools={{ nvidia_toolkit_version }}'
+          - 'libnvidia-container1={{ nvidia_toolkit_version }}'
+    - name: Check the signed module before reboot
+      command: modinfo -F signer nvidia
+      check_mode: false
+      register: module_signer
+      changed_when: false
+    - assert:
+        that: module_signer.stdout | length > 0
+    - name: Explain the next activation step
+      debug:
+        msg: Reboot the selected node under operator maintenance, then run gpu-verify.yml. K3s discovers /usr/bin/nvidia-container-runtime at startup; do not overwrite its generated containerd configuration.

@@ -1,0 +1,24 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nexus-https
+  namespace: platform-system
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+{% if nexus_restriction_middleware | default('') %}
+    nail-soup/probe-access: network-restricted
+    traefik.ingress.kubernetes.io/router.middlewares: {{ nexus_restriction_middleware | to_json }}
+{% endif %}
+    traefik.ingress.kubernetes.io/router.tls: 'true'
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ nexus_access.origin | urlsplit('hostname') }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: home-portal
+                port: {number: 80}

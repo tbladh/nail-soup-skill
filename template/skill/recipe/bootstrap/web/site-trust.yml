@@ -1,0 +1,120 @@
+---
+- name: Deploy certificate downloads and shared ingress integration
+  hosts: control
+  gather_facts: false
+  become: true
+  vars:
+    site_ca_dir: "{{ playbook_dir }}/../../.local/site-ca"
+    root_fingerprint: "{{ lookup('ansible.builtin.file', site_ca_dir + '/fingerprint.txt') }}"
+    apply_command: [/usr/local/bin/k3s, kubectl, apply, --server-side, --field-manager=platform-system-trust, -f, '-']
+  tasks:
+    - name: Ensure the platform namespace exists
+      ansible.builtin.command:
+        argv: "{{ apply_command }}"
+        stdin: '{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"platform-system"}}'
+
+    - name: Require one control-plane host for the shared service names
+      ansible.builtin.assert:
+        that:
+          - groups['control'] | length == 1
+          - root_fingerprint is match('^([A-F0-9]{2}:){31}[A-F0-9]{2}$')
+
+    - name: Read the public CA certificate in binary format
+      ansible.builtin.slurp:
+        src: "{{ site_ca_dir }}/root-ca.cer"
+      delegate_to: localhost
+      become: false
+      register: public_der
+
+    - name: Publish only public files to the download ConfigMap
+      ansible.builtin.command:
+        argv: "{{ apply_command }}"
+        stdin: "{{ downloads | to_json }}"
+      vars:
+        downloads:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: ca-downloads
+            namespace: platform-system
+          binaryData:
+            root-ca.cer: "{{ public_der.content }}"
+          data:
+            index.html: "{{ lookup('ansible.builtin.template', 'site-trust.html.j2') }}"
+            root-ca.crt: "{{ lookup('ansible.builtin.file', site_ca_dir + '/root-ca.crt') }}"
+            root-ca.mobileconfig: "{{ lookup('ansible.builtin.file', site_ca_dir + '/root-ca.mobileconfig') }}"
+
+    - name: Install only the web server certificate and its private key in Kubernetes
+      ansible.builtin.command:
+        argv: "{{ apply_command }}"
+        stdin: "{{ tls_secret | to_json }}"
+      vars:
+        tls_secret:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: site-web-tls
+            namespace: platform-system
+          type: kubernetes.io/tls
+          data:
+            tls.crt: "{{ lookup('ansible.builtin.file', site_ca_dir + '/tls.crt') | b64encode }}"
+            tls.key: "{{ lookup('ansible.builtin.file', site_ca_dir + '/tls.key') | b64encode }}"
+      no_log: true
+
+    - ansible.builtin.import_tasks: ca-downloads-tasks.yml
+
+    - name: Deploy the download service and web routes
+      ansible.builtin.command:
+        argv: "{{ apply_command }}"
+        stdin: "{{ lookup('ansible.builtin.template', 'site-trust.yaml.j2') }}"
+
+    - name: Define the forward-only multicast DNS publishers
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.service }}"
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Nail Soup multicast DNS for {{ item.hostname }}
+          Requires=avahi-daemon.service
+          After=avahi-daemon.service
+
+          [Service]
+          User=nobody
+          ExecStart=/usr/bin/avahi-publish --address --no-reverse {{ item.hostname }} {{ node_ipv4 }}
+          Restart=on-failure
+          RestartSec=2
+
+          [Install]
+          WantedBy=multi-user.target
+      loop:
+        - {service: nail-soup-ca-mdns.service, hostname: ca.local}
+      register: publishers
+
+    - name: Advertise the certificate download hostname on the LAN
+      when: publish_mdns | default(true) | bool
+      ansible.builtin.systemd_service:
+        name: "{{ item.item.service }}"
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if item.changed else 'started' }}"
+      loop: "{{ publishers.results }}"
+      loop_control:
+        label: "{{ item.item.hostname }}"
+
+    - name: Verify the HTTP bootstrap page, the signed certificate download endpoint
+      when: publish_mdns | default(true) | bool
+      ansible.builtin.uri:
+        url: "{{ item }}"
+        method: GET
+        ca_path: "{{ site_ca_dir }}/root-ca.crt"
+        use_proxy: false
+        timeout: 5
+      loop:
+        - http://ca.local/
+        - https://ca.local/
+      delegate_to: localhost
+      become: false
+      register: page
+      until: page.status == 200
+      retries: 12
+      delay: 2

@@ -1,0 +1,39 @@
+---
+- name: Prepare recoverable Grafana native sign-in before publishing a route
+  hosts: control
+  become: true
+  gather_facts: false
+  vars:
+    observability_controller_credentials: '{{ playbook_dir }}/../../.local/observability/credentials.json'
+  tasks:
+    - command:
+        argv: [python3, '{{ playbook_dir }}/observability-secrets.py', --path, '{{ observability_controller_credentials }}']
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      no_log: true
+    - file: {path: /etc/nail-soup-observability, state: directory, mode: '0700'}
+    - copy:
+        src: '{{ observability_controller_credentials }}'
+        dest: /etc/nail-soup-observability/credentials.json
+        mode: '0600'
+      no_log: true
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-observability, -f, '-']
+        stdin: '{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"home-observability"}}'
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-observability, -f, '-']
+        stdin: '{{ resource | to_json }}'
+      vars:
+        credentials: '{{ lookup("file",observability_controller_credentials) | from_json }}'
+        resource:
+          apiVersion: v1
+          kind: Secret
+          metadata: {name: grafana-access, namespace: home-observability}
+          stringData:
+            GF_SECURITY_ADMIN_USER: admin
+            GF_SECURITY_ADMIN_PASSWORD: '{{ credentials.admin_password }}'
+            GF_SECURITY_SECRET_KEY: '{{ credentials.secret_key }}'
+      no_log: true
+    - copy: {src: grafana-bootstrap.py, dest: /usr/local/lib/nail-soup-grafana-bootstrap.py, mode: '0700'}
+    - copy: {src: grafana_defaults.py, dest: /usr/local/lib/grafana_defaults.py, mode: '0600'}

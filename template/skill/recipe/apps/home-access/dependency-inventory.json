@@ -1,0 +1,799 @@
+{
+  "schema": 1,
+  "packages": [
+    {
+      "package": "Humanizer.Core",
+      "version": "2.14.1",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.AspNetCore.Cryptography.Internal",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.AspNetCore.Cryptography.KeyDerivation",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.AspNetCore.DataProtection",
+      "version": "10.0.15",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.AspNetCore.DataProtection.Abstractions",
+      "version": "10.0.15",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.AspNetCore.Identity.EntityFrameworkCore",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.AspNetCore.Mvc.Testing",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.AspNetCore.TestHost",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Bcl.Cryptography",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Build.Framework",
+      "version": "18.0.2",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.CodeAnalysis.Analyzers",
+      "version": "3.11.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.CodeAnalysis.Common",
+      "version": "5.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.CodeAnalysis.CSharp",
+      "version": "5.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.CodeAnalysis.CSharp.Workspaces",
+      "version": "5.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.CodeAnalysis.Workspaces.Common",
+      "version": "5.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.CodeAnalysis.Workspaces.MSBuild",
+      "version": "5.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.CodeCoverage",
+      "version": "17.14.1",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Data.Sqlite.Core",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.EntityFrameworkCore",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.EntityFrameworkCore.Abstractions",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.EntityFrameworkCore.Analyzers",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.EntityFrameworkCore.Design",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.EntityFrameworkCore.Relational",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.EntityFrameworkCore.Sqlite",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.EntityFrameworkCore.Sqlite.Core",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.AmbientMetadata.Application",
+      "version": "10.11.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Caching.Abstractions",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Caching.Memory",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Compliance.Abstractions",
+      "version": "10.11.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Configuration",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Configuration.Abstractions",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Configuration.Binder",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Configuration.CommandLine",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Configuration.EnvironmentVariables",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Configuration.FileExtensions",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Configuration.Json",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Configuration.UserSecrets",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.DependencyInjection",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.DependencyInjection.Abstractions",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.DependencyInjection.AutoActivation",
+      "version": "10.11.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.DependencyModel",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Diagnostics",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Diagnostics.Abstractions",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Diagnostics.ExceptionSummarization",
+      "version": "10.11.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.FileProviders.Abstractions",
+      "version": "10.0.15",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.FileProviders.Abstractions",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.FileProviders.Physical",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.FileSystemGlobbing",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Hosting",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Hosting.Abstractions",
+      "version": "10.0.15",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Hosting.Abstractions",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Http",
+      "version": "10.0.15",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Http.Diagnostics",
+      "version": "10.11.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Http.Polly",
+      "version": "10.0.15",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Http.Resilience",
+      "version": "10.11.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Identity.Core",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Identity.Stores",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Logging",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Logging.Abstractions",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Logging.Configuration",
+      "version": "10.0.13",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Logging.Configuration",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Logging.Console",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Logging.Debug",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Logging.EventLog",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Logging.EventSource",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.ObjectPool",
+      "version": "10.0.13",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Options",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Options.ConfigurationExtensions",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Primitives",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Resilience",
+      "version": "10.11.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Telemetry",
+      "version": "10.11.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.Extensions.Telemetry.Abstractions",
+      "version": "10.11.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.IdentityModel.Abstractions",
+      "version": "8.23.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.IdentityModel.JsonWebTokens",
+      "version": "8.23.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.IdentityModel.Logging",
+      "version": "8.23.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.IdentityModel.Protocols",
+      "version": "8.23.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.IdentityModel.Tokens",
+      "version": "8.23.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.NET.Test.Sdk",
+      "version": "17.14.1",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.TestPlatform.ObjectModel",
+      "version": "17.14.1",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.TestPlatform.TestHost",
+      "version": "17.14.1",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Microsoft.VisualStudio.SolutionPersistence",
+      "version": "1.0.52",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Mono.TextTemplating",
+      "version": "3.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Newtonsoft.Json",
+      "version": "13.0.3",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "Newtonsoft.Json",
+      "version": "13.0.4",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "OpenIddict",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Abstractions",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.AspNetCore",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Client",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Client.AspNetCore",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Client.DataProtection",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Client.SystemIntegration",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Client.SystemNetHttp",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Client.WebIntegration",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Core",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.EntityFrameworkCore",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.EntityFrameworkCore.Models",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Server",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Server.AspNetCore",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Server.DataProtection",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Validation",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Validation.AspNetCore",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Validation.DataProtection",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Validation.ServerIntegration",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "OpenIddict.Validation.SystemNetHttp",
+      "version": "7.10.1",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "Polly",
+      "version": "7.2.4",
+      "licenceKind": "expression",
+      "licence": "BSD-3-Clause"
+    },
+    {
+      "package": "Polly.Core",
+      "version": "8.4.2",
+      "licenceKind": "expression",
+      "licence": "BSD-3-Clause"
+    },
+    {
+      "package": "Polly.Extensions",
+      "version": "8.4.2",
+      "licenceKind": "expression",
+      "licence": "BSD-3-Clause"
+    },
+    {
+      "package": "Polly.Extensions.Http",
+      "version": "3.0.0",
+      "licenceKind": "expression",
+      "licence": "BSD-3-Clause"
+    },
+    {
+      "package": "Polly.RateLimiting",
+      "version": "8.4.2",
+      "licenceKind": "expression",
+      "licence": "BSD-3-Clause"
+    },
+    {
+      "package": "SQLitePCLRaw.bundle_e_sqlite3",
+      "version": "2.1.14",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "SQLitePCLRaw.core",
+      "version": "2.1.14",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "SQLitePCLRaw.lib.e_sqlite3",
+      "version": "2.1.14",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "SQLitePCLRaw.provider.e_sqlite3",
+      "version": "2.1.14",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "System.CodeDom",
+      "version": "6.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "System.Composition",
+      "version": "9.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "System.Composition.AttributedModel",
+      "version": "9.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "System.Composition.Convention",
+      "version": "9.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "System.Composition.Hosting",
+      "version": "9.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "System.Composition.Runtime",
+      "version": "9.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "System.Composition.TypedParts",
+      "version": "9.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "System.Diagnostics.EventLog",
+      "version": "10.0.16",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "System.Security.Cryptography.Pkcs",
+      "version": "10.0.15",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "System.Security.Cryptography.Xml",
+      "version": "10.0.15",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "System.Threading.RateLimiting",
+      "version": "8.0.0",
+      "licenceKind": "expression",
+      "licence": "MIT"
+    },
+    {
+      "package": "xunit",
+      "version": "2.9.3",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "xunit.abstractions",
+      "version": "2.0.3",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0",
+      "source": "https://github.com/xunit/xunit/blob/main/LICENSE",
+      "reason": "Legacy nuspec supplies the xUnit licence URL rather than an SPDX element. Development dependency only."
+    },
+    {
+      "package": "xunit.analyzers",
+      "version": "1.18.0",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "xunit.assert",
+      "version": "2.9.3",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "xunit.core",
+      "version": "2.9.3",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "xunit.extensibility.core",
+      "version": "2.9.3",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "xunit.extensibility.execution",
+      "version": "2.9.3",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    },
+    {
+      "package": "xunit.runner.visualstudio",
+      "version": "3.1.4",
+      "licenceKind": "expression",
+      "licence": "Apache-2.0"
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+---
+- name: Observe the independent DNS host without cluster credentials
+  hosts: dns_secondary
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Validate the application domain before writing service configuration
+      ansible.builtin.assert:
+        that:
+          - (apps_domain | default('apps.home.arpa')) is match('^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$')
+          - (apps_domain | default('apps.home.arpa')) | length <= 248
+    - group: {name: home-dns-status, system: true, state: present}
+    - user:
+        name: home-dns-status
+        group: home-dns-status
+        system: true
+        create_home: false
+        home: /nonexistent
+        shell: /usr/sbin/nologin
+        password_lock: true
+    - copy:
+        src: '{{ playbook_dir }}/../../apps/home-nexus/src/{{ item }}'
+        dest: '/usr/local/lib/{{ item }}'
+        mode: '0644'
+      loop: [dns_probe.py, dns-host-status.py]
+    - copy:
+        dest: /etc/systemd/system/nail-soup-dns-status.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Restricted read-only status for standalone backup DNS
+          After=network-online.target nail-soup-dns.service
+          Wants=network-online.target
+          [Service]
+          ExecStart=/usr/bin/python3 -B /usr/local/lib/dns-host-status.py {{ node_ipv4 }} {{ lan_dns_ingress_ipv4 }} demo.{{ apps_domain | default("apps.home.arpa") }}
+          User=home-dns-status
+          Group=home-dns-status
+          Restart=on-failure
+          RestartSec=3
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          PrivateTmp=true
+          MemoryMax=96M
+          CPUQuota=10%
+          TasksMax=32
+          CapabilityBoundingSet=
+          RestrictAddressFamilies=AF_INET AF_UNIX
+          IPAddressDeny=any
+          IPAddressAllow={{ hostvars[groups['control'][0]].node_ipv4 }}/32
+          IPAddressAllow={{ node_ipv4 }}/32
+          [Install]
+          WantedBy=multi-user.target
+    - systemd_service: {name: nail-soup-dns-status.service, daemon_reload: true, enabled: true, state: restarted}

@@ -1,0 +1,87 @@
+- name: Require the existing control plane
+  assert:
+    that: groups['control'] | length == 1
+- name: Load the reviewed OIDC proxy pin
+  include_vars: {file: '../../../config/nexus-auth-proxy.json', name: nexus_auth_proxy}
+- name: Require an explicit site access policy
+  assert:
+    that: nexus_access_config is defined
+- include_vars:
+    file: '{{ nexus_access_config }}'
+    name: nexus_access
+- assert:
+    that:
+      - nexus_access.allowedSubject is match('^[a-f0-9-]{36}$')
+      - nexus_access.allowedSubject != '00000000-0000-0000-0000-000000000000'
+      - nexus_access.issuer is match('^https://[^/]+$')
+      - nexus_access.origin is match('^https://[^/]+$')
+- assert:
+    that:
+      - nexus_access.agentSubject is match('^[a-f0-9-]{36}$')
+      - nexus_access.agentExpiresAt is defined
+  when: nexus_access.agentSubject is defined
+- import_tasks: service-domain-tasks.yml
+- name: Ensure the application namespace exists
+  command:
+    argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-namespace, -f, '-']
+    stdin: '{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"platform-system"}}'
+- name: Publish only the exact allowed subject, never a username or role wildcard
+  command:
+    argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-nexus, -f, '-']
+    stdin: "{{ {'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':'home-nexus-sso','namespace':'platform-system'},'data':{'allowed-subjects':nexus_access.allowedSubject + '\n' + (nexus_access.agentSubject | default('')) + '\n'}} | to_json }}"
+- name: Build curated source snapshot
+  command:
+    argv: [python3, '{{ playbook_dir }}/../../apps/home-nexus/tools/build-content.py']
+  delegate_to: localhost
+  become: false
+  register: nexus_content
+  changed_when: false
+# Catalogue-only publication patches this same owned ConfigMap. A full application
+# release reclaims its data fields from that Update operation, not other resources.
+- name: Apply reader resources and reconcile the application-owned content ConfigMap
+  command:
+    argv: "{{ ['k3s','kubectl','apply','--server-side','--field-manager=nail-soup-nexus'] + (['--force-conflicts'] if item.kind == 'ConfigMap' and item.metadata.name == 'home-nexus-code' else []) + ['-f','-'] }}"
+    stdin: '{{ item | to_json }}'
+  loop: "{{ lookup('template', playbook_dir + '/../../apps/home-nexus/deploy/nexus.yaml.j2') | from_yaml_all | list }}"
+  loop_control:
+    label: '{{ item.kind }}/{{ item.metadata.name }}'
+- name: Apply application web assets and workload
+  command:
+    argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-nexus, -f, '-']
+    stdin: "{{ lookup('template', playbook_dir + '/' + item) }}"
+  loop:
+    - ../../apps/home-nexus/deploy/web.yaml.j2
+    - ../../apps/home-nexus/deploy/workload.yaml.j2
+- name: Verify the application before routing traffic
+  command:
+    argv: [k3s, kubectl, -n, platform-system, rollout, status, deployment/home-nexus, --timeout=180s]
+  changed_when: false
+- name: Identify previous Nexus pods still draining
+  command:
+    argv: [k3s, kubectl, -n, platform-system, get, pods, -l, app=home-nexus, -o, json]
+  register: nexus_rollout_pods
+  changed_when: false
+- name: Wait for previous pods before verifying a single published source revision
+  command:
+    argv: [k3s, kubectl, -n, platform-system, wait, --for=delete, 'pod/{{ item.metadata.name }}', --timeout=90s]
+  loop: "{{ (nexus_rollout_pods.stdout | from_json)['items'] | selectattr('metadata.deletionTimestamp','defined') | list }}"
+  loop_control:
+    label: '{{ item.metadata.name }}'
+  changed_when: false
+- name: Assign only the existing Nexus service to its application owner
+  command:
+    argv: [k3s, kubectl, apply, --server-side, --force-conflicts, --field-manager=nail-soup-nexus, -f, '-']
+    stdin: "{{ lookup('file', playbook_dir + '/../../apps/home-nexus/deploy/service.yaml') }}"
+- name: Verify the Nexus service has ready endpoints
+  command:
+    argv: [k3s, kubectl, -n, platform-system, get, endpointslice, -l, kubernetes.io/service-name=home-portal, -o, json]
+  register: nexus_endpoints
+  changed_when: false
+  retries: 12
+  delay: 2
+  until: (nexus_endpoints.stdout | from_json)['items'] | map(attribute='endpoints') | flatten | selectattr('conditions.ready','equalto',true) | list | length > 0
+
+- name: Publish the verified Nexus route
+  command:
+    argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-nexus, -f, '-']
+    stdin: "{{ lookup('template', playbook_dir + '/../../apps/home-nexus/deploy/ingress.yaml.j2') }}"

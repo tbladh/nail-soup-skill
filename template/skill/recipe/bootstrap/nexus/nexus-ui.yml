@@ -1,0 +1,7 @@
+---
+- name: Deploy Home Nexus independently of certificate downloads
+  hosts: control
+  gather_facts: false
+  become: true
+  tasks:
+    - import_tasks: ../../apps/home-nexus/deploy/tasks.yml

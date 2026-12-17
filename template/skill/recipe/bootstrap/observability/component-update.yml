@@ -1,0 +1,32 @@
+---
+- name: Update one installed observability service without touching sibling lifecycles
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - assert:
+        that:
+          - groups.control | length == 1
+          - observability_component in ['loki', 'mimir', 'tempo', 'grafana']
+    - command: 'k3s kubectl -n home-observability get deployment/{{ observability_component }}'
+      changed_when: false
+    - name: Preserve installed Grafana SSO and its credential pickup contract
+      ansible.builtin.import_tasks: grafana-sso-render-tasks.yml
+      when: observability_component == 'grafana'
+    - command:
+        argv: "{{ ['python3', playbook_dir + '/observability-build.py', inventory_hostname, '--component', observability_component] + (['--grafana-origin', grafana_origin] if observability_component == 'grafana' and grafana_origin is defined else []) + (['--frame-origins', grafana_frame_origins | to_json] if observability_component == 'grafana' and grafana_frame_origins is defined else []) + (grafana_sso_render_args | default([]) if observability_component == 'grafana' else []) }}"
+      delegate_to: localhost
+      become: false
+      register: component_resources
+      changed_when: false
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-observability, --dry-run=server, -f, '-']
+        stdin: '{{ component_resources.stdout | from_json | to_json }}'
+      changed_when: false
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-observability, -f, '-']
+        stdin: '{{ component_resources.stdout | from_json | to_json }}'
+    - command: 'k3s kubectl -n home-observability rollout status deployment/{{ observability_component }} --timeout=240s'
+      changed_when: false
+    - ansible.builtin.import_tasks: grafana-sso-check-tasks.yml
+      when: observability_component == 'grafana'

@@ -1,0 +1,100 @@
+---
+- name: Add narrowly scoped OIDC authentication without replacing controller credentials
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - assert:
+        that:
+          - groups.control | length == 1
+          - headlamp_access_config is defined
+          - headlamp_ca_file is defined
+    - include_vars: {file: '{{ headlamp_access_config }}', name: headlamp_access}
+    - assert:
+        that:
+          - headlamp_access.allowedSubject is match('^[a-f0-9-]{36}$')
+          - headlamp_access.allowedSubject != '00000000-0000-0000-0000-000000000000'
+          - headlamp_access.issuer is match('^https://[a-z0-9.-]+$')
+    - name: Verify the independent SSH elevation and certificate-authenticated API
+      command: k3s kubectl get --raw=/readyz
+      changed_when: false
+    - name: Refuse overlapping OIDC configuration owners
+      shell: |
+        python3 - <<'PY'
+        from pathlib import Path
+        files=[Path('/etc/rancher/k3s/config.yaml'),*Path('/etc/rancher/k3s/config.yaml.d').glob('*.yaml')]
+        assert not any('oidc-' in f.read_text() for f in files if f.exists() and f.name!='80-headlamp-oidc.yaml'), 'Existing OIDC configuration needs explicit reconciliation.'
+        PY
+      changed_when: false
+    - copy: {src: '{{ headlamp_ca_file }}', dest: /etc/rancher/k3s/home-access-ca.crt, mode: '0644', backup: true}
+      register: oidc_ca
+    - name: Verify issuer discovery through the existing trust chain
+      uri:
+        url: '{{ headlamp_access.issuer }}/.well-known/openid-configuration'
+        ca_path: /etc/rancher/k3s/home-access-ca.crt
+        return_content: true
+      register: discovery
+    - assert:
+        that:
+          - discovery.json.issuer == headlamp_access.issuer + '/'
+          - discovery.json.jwks_uri.startswith(headlamp_access.issuer + '/')
+          - "'RS256' in discovery.json.id_token_signing_alg_values_supported"
+    - name: Finish a current datastore and matching-token backup before changing API authentication
+      systemd_service: {name: nail-soup-backup.service, state: started}
+    - copy: {src: ../storage/verify-k3s-backup.py, dest: /usr/local/lib/verify-k3s-backup.py, mode: '0700'}
+    - name: Verify the encrypted snapshot can be restored without touching the live datastore
+      command:
+        argv: [python3, /usr/local/lib/verify-k3s-backup.py, --repository, /srv/nail-soup-backup/restic, --password-file, /etc/nail-soup-backup/restic-password]
+      changed_when: false
+    - file: {path: /etc/rancher/k3s/config.yaml.d, state: directory, mode: '0700'}
+    - stat: {path: /etc/rancher/k3s/config.yaml.d/80-headlamp-oidc.yaml}
+      register: previous_oidc
+    - slurp: {src: /etc/rancher/k3s/config.yaml.d/80-headlamp-oidc.yaml}
+      register: previous_oidc_content
+      when: previous_oidc.stat.exists
+    - block:
+        - copy:
+            dest: /etc/rancher/k3s/config.yaml.d/80-headlamp-oidc.yaml
+            mode: '0600'
+            content: |
+              kube-apiserver-arg+:
+                - oidc-issuer-url={{ headlamp_access.issuer }}/
+                - oidc-client-id=headlamp
+                - oidc-username-claim=sub
+                - 'oidc-username-prefix=home-access:'
+                - oidc-required-claim=sub={{ headlamp_access.allowedSubject }}
+                - oidc-signing-algs=RS256
+                - oidc-ca-file=/etc/rancher/k3s/home-access-ca.crt
+          register: oidc_config
+        - systemd_service: {name: k3s, state: restarted}
+          when: oidc_config.changed or oidc_ca.changed
+        - command: k3s kubectl get --raw=/readyz
+          register: api_ready
+          until: api_ready.rc == 0
+          retries: 36
+          delay: 5
+          changed_when: false
+        - command: k3s kubectl wait --for=condition=Ready nodes --all --timeout=180s
+          changed_when: false
+      rescue:
+        - copy:
+            src: '{{ oidc_ca.backup_file }}'
+            dest: /etc/rancher/k3s/home-access-ca.crt
+            remote_src: true
+            mode: '0644'
+          when: oidc_ca.backup_file is defined
+        - copy:
+            dest: /etc/rancher/k3s/config.yaml.d/80-headlamp-oidc.yaml
+            content: '{{ previous_oidc_content.content | b64decode }}'
+            mode: '0600'
+          when: previous_oidc.stat.exists
+        - file: {path: /etc/rancher/k3s/config.yaml.d/80-headlamp-oidc.yaml, state: absent}
+          when: not previous_oidc.stat.exists
+        - systemd_service: {name: k3s, state: restarted}
+        - command: k3s kubectl get --raw=/readyz
+          register: recovered_api
+          until: recovered_api.rc == 0
+          retries: 36
+          delay: 5
+          changed_when: false
+        - fail: {msg: 'OIDC activation failed; previous API authentication configuration restored. Inspect before retrying.'}

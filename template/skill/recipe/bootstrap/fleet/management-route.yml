@@ -1,0 +1,118 @@
+---
+- name: Keep the control plane on its wired management route with guarded rollback
+  hosts: control
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  vars:
+    route_file: /etc/netplan/99-z-nail-soup-wired-priority.yaml
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - groups.control | length == 1
+          - recovery_ipv4 is defined
+          - route_probe_ipv4 is defined
+          - lan_dns_interface is defined
+          - recovery_ipv4 != node_ipv4
+
+    - name: Register only a temporary alternate connection with the same pinned host identity
+      ansible.builtin.add_host:
+        name: control-route-recovery
+        ansible_host: '{{ recovery_ipv4 }}'
+        ansible_user: '{{ ansible_user }}'
+        ansible_ssh_private_key_file: '{{ ansible_ssh_private_key_file }}'
+        ansible_ssh_common_args: '{{ ansible_ssh_common_args }}'
+
+    - name: Prove key-only elevated access through the independent Wi-Fi address
+      ansible.builtin.command: id -u
+      delegate_to: control-route-recovery
+      register: recovery_access
+      changed_when: false
+      failed_when: recovery_access.stdout != '0'
+
+    - ansible.builtin.stat:
+        path: '{{ route_file }}'
+      register: previous_route
+    - ansible.builtin.slurp:
+        src: '{{ route_file }}'
+      register: previous_route_content
+      when: previous_route.stat.exists
+
+    - name: Prepare an automatic rollback without touching Wi-Fi credentials
+      ansible.builtin.copy:
+        dest: /run/nail-soup-route-rollback.py
+        mode: '0700'
+        content: |
+          import base64, pathlib, subprocess
+          path=pathlib.Path('{{ route_file }}')
+          if {{ previous_route.stat.exists | ternary('True','False') }}:
+              path.write_bytes(base64.b64decode('{{ previous_route_content.content | default("") }}'))
+              path.chmod(0o600)
+          else:
+              path.unlink(missing_ok=True)
+          subprocess.run(['/usr/sbin/netplan','apply'],check=True)
+
+    - ansible.builtin.set_fact:
+        route_guard_unit: "nail-soup-route-rollback-{{ lookup('pipe', 'date +%s') }}"
+    - name: Arm rollback before changing the network source
+      ansible.builtin.command:
+        argv: [systemd-run, '--unit={{ route_guard_unit }}', --on-active=120s, /usr/bin/python3, /run/nail-soup-route-rollback.py]
+
+    - name: Give the already configured wired interface priority over the Wi-Fi fallback
+      ansible.builtin.copy:
+        dest: '{{ route_file }}'
+        mode: '0600'
+        content: |
+          network:
+            version: 2
+            ethernets:
+              {{ lan_dns_interface }}:
+                dhcp4-overrides:
+                  route-metric: 100
+
+    - name: Validate the merged Netplan configuration
+      ansible.builtin.command: netplan generate
+      changed_when: false
+    - name: Require this policy to win over earlier Netplan files
+      ansible.builtin.command: 'netplan get network.ethernets.{{ lan_dns_interface }}.dhcp4-overrides.route-metric'
+      register: merged_metric
+      changed_when: false
+      failed_when: merged_metric.stdout | trim != '100'
+    - name: Apply while the independent timed recovery remains armed
+      ansible.builtin.command: netplan apply
+      async: 45
+      poll: 0
+      register: route_apply
+    - ansible.builtin.wait_for_connection:
+        delay: 5
+        timeout: 60
+    - name: Require Netplan apply to finish before accepting the new route
+      ansible.builtin.async_status:
+        jid: '{{ route_apply.ansible_job_id }}'
+      register: route_applied
+      until: route_applied.finished
+      retries: 15
+      delay: 2
+    - name: Reverify elevated access through the Wi-Fi recovery address
+      ansible.builtin.command: id -u
+      delegate_to: control-route-recovery
+      register: recovery_after
+      changed_when: false
+      failed_when: recovery_after.stdout != '0'
+
+    - name: Verify the selected route and source address
+      ansible.builtin.command:
+        argv: [ip, -j, route, get, '{{ route_probe_ipv4 }}']
+      register: chosen_route
+      changed_when: false
+      failed_when: (chosen_route.stdout | from_json)[0].dev != lan_dns_interface or (chosen_route.stdout | from_json)[0].prefsrc != node_ipv4
+
+    - name: Verify the restricted secondary status endpoint through the wired source
+      ansible.builtin.command:
+        argv: [python3, -c, "import json,sys,urllib.request; d=json.load(urllib.request.urlopen('http://'+sys.argv[1]+':9109/status.json',timeout=10)); assert d['service']=='active' and all(d['dns'].values()); print('Secondary DNS and restricted status checks passed')", '{{ route_probe_ipv4 }}']
+      changed_when: false
+
+    - name: Disarm rollback only after both pinned SSH routes and DNS observations pass
+      ansible.builtin.systemd_service:
+        name: '{{ route_guard_unit }}.timer'
+        state: stopped

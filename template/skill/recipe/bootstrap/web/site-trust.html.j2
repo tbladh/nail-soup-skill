@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nail Soup Certificate Trust</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172a26; background: #f3f6f2; }
+    body { margin: 0; }
+    main { max-width: 46rem; margin: auto; padding: 2rem 1.25rem 3rem; }
+    h1 { font-size: clamp(2rem, 6vw, 3.2rem); line-height: 1.08; margin: 0 0 1rem; }
+    h2 { font-size: 1.18rem; margin: 1.75rem 0 .45rem; }
+    p, li { line-height: 1.55; }
+    a { color: #075b4d; text-underline-offset: .15em; }
+    .verify { background: white; border: 1px solid #c8d6cc; border-radius: .65rem; padding: 1rem; margin-top: 1.5rem; }
+    .verify p { margin: 0 0 .6rem; }
+    pre { overflow-wrap: anywhere; white-space: pre-wrap; margin: .55rem 0 0; }
+    .buttons { display: flex; flex-wrap: wrap; gap: .55rem; margin: 1rem 0; }
+    .buttons a { background: #075b4d; color: #fff; padding: .55rem .8rem; border-radius: .35rem; }
+    code { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Trust the home network certificate</h1>
+  <p>Install this root certificate to use HTTPS for the platform.</p>
+  <section class="verify" aria-label="Verify the certificate">
+    <p><strong>Verify before installing.</strong> Match the SHA-256 fingerprint against the value supplied on the administration Mac or through another trusted source. The download page and the certificate arrive over the same connection.</p>
+    <pre>{{ root_fingerprint }}</pre>
+  </section>
+  <h2>iPhone and iPad</h2>
+  <div class="buttons"><a href="/root-ca.mobileconfig">Download Apple profile</a></div>
+  <p>Open the download in Safari, then install it from <strong>Settings → Profile Downloaded</strong>. Go to <strong>Settings → General → About → Certificate Trust Settings</strong> and enable full trust for <strong>Nail Soup Site CA</strong>. <a href="https://support.apple.com/en-us/102390">Apple instructions</a></p>
+  <h2>Android</h2>
+  <div class="buttons"><a href="/root-ca.cer" download>Download CA certificate</a></div>
+  <p>Search Settings for <strong>Install a certificate</strong>, choose <strong>CA certificate</strong>, then select the downloaded file. Some Android apps use their own trust policy. <a href="https://developer.android.com/privacy-and-security/security-config#CustomTrust">Android app trust rules</a></p>
+  <h2>Mac</h2>
+  <p>Open <a href="/root-ca.cer" download>the CA certificate</a> in Keychain Access and add it to the System keychain. Double-click <strong>Nail Soup Site CA</strong>, open <strong>Trust</strong>, and set <strong>Secure Sockets Layer (SSL)</strong> to <strong>Always Trust</strong>. <a href="https://support.apple.com/guide/keychain-access/change-the-trust-settings-of-a-certificate-kyca11871/mac">Mac trust settings</a></p>
+  <h2>Windows</h2>
+  <p>Download <a href="/root-ca.cer" download>the CA certificate</a>. Import it for the current user into <strong>Trusted Root Certification Authorities</strong>. <a href="https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/certutil">Windows certificate tools</a></p>
+  <h2>Ubuntu and Debian</h2>
+  <p>Download <a href="/root-ca.crt" download>the PEM certificate</a>, then run these commands from its download directory.</p>
+  <pre>sudo install -m 0644 root-ca.crt /usr/local/share/ca-certificates/platform-system.crt
+sudo update-ca-certificates</pre>
+  <p><a href="https://documentation.ubuntu.com/server/how-to/security/install-a-root-ca-certificate-in-the-trust-store/">Ubuntu trust store instructions</a></p>
+  <h2>Check HTTPS</h2>
+  <p>Open <a href="https://nail-soup-demo.local/">the test app over HTTPS</a>. It should open without a certificate warning.</p>
+</main>
+</body>
+</html>

@@ -1,0 +1,37 @@
+---
+- name: Protect retained operations evidence and telemetry before enabling reviews
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - copy: {src: observability-backup.py, dest: /usr/local/lib/nail-soup-observability-backup.py, mode: '0700'}
+      tags: [backup_code]
+    - copy:
+        dest: /etc/systemd/system/nail-soup-observability-backup.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Encrypted evidence and quiesced LGTM backups with scratch verification
+          After=k3s.service
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/python3 -B /usr/local/lib/nail-soup-observability-backup.py
+          ExecStopPost=/usr/bin/python3 -B /usr/local/lib/nail-soup-observability-backup.py resume
+          UMask=0077
+          TimeoutStartSec=45min
+          TimeoutStopSec=5min
+      tags: [backup_code]
+    - copy:
+        dest: /etc/systemd/system/nail-soup-observability-backup.timer
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Nightly retained telemetry backup before core K3s backup
+          [Timer]
+          OnCalendar=*-*-* 02:15:00 UTC
+          Persistent=true
+          [Install]
+          WantedBy=timers.target
+      tags: [backup_code]
+    - systemd_service: {name: nail-soup-observability-backup.service, daemon_reload: true, state: started}
+    - systemd_service: {name: nail-soup-observability-backup.timer, enabled: true, state: started}

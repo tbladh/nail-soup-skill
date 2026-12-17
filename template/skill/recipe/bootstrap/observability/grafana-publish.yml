@@ -1,0 +1,10 @@
+---
+- name: Publish only the verified authenticated Grafana UI
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - copy: {src: grafana-bootstrap.py, dest: /usr/local/lib/nail-soup-grafana-bootstrap.py, mode: '0700'}
+    - command: python3 /usr/local/lib/nail-soup-grafana-bootstrap.py
+      changed_when: false
+    - ansible.builtin.import_tasks: grafana-publish-tasks.yml

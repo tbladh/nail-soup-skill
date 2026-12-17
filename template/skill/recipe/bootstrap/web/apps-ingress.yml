@@ -1,0 +1,70 @@
+---
+- name: Provide shared application TLS
+  hosts: control
+  gather_facts: false
+  become: true
+  vars:
+    apps_domain: apps.home.arpa
+    apps_ca_dir: '{{ playbook_dir }}/../../.local/site-ca'
+    apply_command: [/usr/local/bin/k3s, kubectl, apply, --server-side, --field-manager=nail-soup-apps, -f, '-']
+  tasks:
+    - name: Validate application domain and target
+      ansible.builtin.assert:
+        that:
+          - groups['control'] | length == 1
+          - apps_domain | length <= 248
+          - apps_domain is match('^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
+
+    - name: Verify the certificate covers an application name under the existing root
+      ansible.builtin.command:
+        argv: [openssl, verify, -x509_strict, -CAfile, '{{ apps_ca_dir }}/root-ca.crt', -verify_hostname, 'demo.{{ apps_domain }}', '{{ apps_ca_dir }}/tls.crt']
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    - name: Inspect existing TLS stores before claiming the global default
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, get, tlsstore, -A, -o, json, '--show-managed-fields=true']
+      register: tls_stores
+      changed_when: false
+
+    - name: Refuse to replace another owner's default certificate
+      ansible.builtin.assert:
+        that:
+          - item.metadata.namespace == 'kube-system'
+          - "'nail-soup-apps' in (item.metadata.managedFields | default([]) | map(attribute='manager') | list)"
+        fail_msg: Another owner manages the default TLSStore; reconcile ownership before applying.
+      loop: "{{ (tls_stores.stdout | from_json)['items'] }}"
+      loop_control:
+        label: '{{ item.metadata.namespace }}/{{ item.metadata.name }}'
+      when: item.metadata.name == 'default'
+
+    - name: Install only the leaf certificate and key for Traefik
+      ansible.builtin.command:
+        argv: '{{ apply_command }}'
+        stdin: '{{ tls_secret | to_json }}'
+      vars:
+        tls_secret:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: apps-wildcard-tls
+            namespace: kube-system
+          type: kubernetes.io/tls
+          data:
+            tls.crt: "{{ lookup('ansible.builtin.file', apps_ca_dir + '/tls.crt') | b64encode }}"
+            tls.key: "{{ lookup('ansible.builtin.file', apps_ca_dir + '/tls.key') | b64encode }}"
+      no_log: true
+
+    - name: Configure default application TLS
+      ansible.builtin.command:
+        argv: '{{ apply_command }}'
+        stdin: |
+          apiVersion: traefik.io/v1alpha1
+          kind: TLSStore
+          metadata:
+            name: default
+            namespace: kube-system
+          spec:
+            defaultCertificate:
+              secretName: apps-wildcard-tls

@@ -1,0 +1,32 @@
+---
+- name: Validate nexus manifests without changing the cluster
+  hosts: control
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Load the pinned authentication proxy
+      include_vars: {file: '../../config/nexus-auth-proxy.json', name: nexus_auth_proxy}
+    - name: Require an explicit site access policy for a representative preview
+      assert: {that: nexus_access_config is defined}
+    - include_vars: {file: '{{ nexus_access_config }}', name: nexus_access}
+    - import_tasks: ../../apps/home-nexus/deploy/service-domain-tasks.yml
+    - name: Build the curated content snapshot
+      ansible.builtin.command:
+        argv: [python3, '{{ playbook_dir }}/../../apps/home-nexus/tools/build-content.py']
+      delegate_to: localhost
+      become: false
+      register: nexus_content
+      changed_when: false
+
+    - name: Preview the reader permissions and shared web manifest against the API
+      ansible.builtin.command:
+        argv: [k3s, kubectl, apply, --server-side, '--field-manager={{ item.manager }}', --dry-run=server, -f, '-']
+        stdin: "{{ lookup('template', item.file) }}"
+      changed_when: false
+      loop:
+        - {file: ../../apps/home-nexus/deploy/nexus.yaml.j2, manager: nail-soup-nexus}
+        - {file: ../../apps/home-nexus/deploy/nexus-security.yaml.j2, manager: nail-soup-nexus-security}
+        - {file: ../../apps/home-nexus/deploy/web.yaml.j2, manager: nail-soup-nexus}
+        - {file: ../../apps/home-nexus/deploy/workload.yaml.j2, manager: nail-soup-nexus}
+        - {file: ../../apps/home-nexus/deploy/service.yaml, manager: nail-soup-nexus}
+        - {file: ../../apps/home-nexus/deploy/ingress.yaml.j2, manager: nail-soup-nexus}

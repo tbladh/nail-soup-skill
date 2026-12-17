@@ -1,0 +1,26 @@
+---
+- name: Require the site's Grafana origin and operator networks
+  ansible.builtin.assert:
+    that:
+      - grafana_origin is defined
+      - grafana_operator_networks is defined
+      - grafana_operator_networks is sequence
+      - grafana_operator_networks is not string
+      - grafana_operator_networks | length > 0
+    fail_msg: Supply grafana_origin and grafana_operator_networks from the selected site.
+- name: Render the shared Grafana publication policy
+  ansible.builtin.command:
+    argv: "{{ ['python3', playbook_dir + '/grafana-ingress.py', '--origin', grafana_origin, '--operator-networks-json', grafana_operator_networks | to_json] }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  register: grafana_publication
+- name: Preview the selected Grafana route and source restrictions
+  ansible.builtin.command:
+    argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-observability-access, --dry-run=server, -f, '-']
+    stdin: '{{ grafana_publication.stdout }}'
+  changed_when: false
+- name: Publish Grafana with the selected source restrictions
+  ansible.builtin.command:
+    argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-observability-access, -f, '-']
+    stdin: '{{ grafana_publication.stdout }}'

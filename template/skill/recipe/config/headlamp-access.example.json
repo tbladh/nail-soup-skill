@@ -1,0 +1,6 @@
+{
+  "origin": "https://headlamp.apps.example.home.arpa",
+  "issuer": "https://auth.apps.example.home.arpa",
+  "allowedSubject": "00000000-0000-0000-0000-000000000000",
+  "aliasHost": "headlamp.local"
+}

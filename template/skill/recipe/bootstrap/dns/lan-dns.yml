@@ -1,0 +1,132 @@
+---
+- name: Serve optional LAN application DNS outside Kubernetes
+  hosts: control:dns_secondary
+  become: true
+  gather_facts: true
+  vars:
+    apps_domain: apps.home.arpa
+    lan_dns_version: 2.92-1ubuntu0.5
+    lan_dns_upstreams: ['1.1.1.1', '9.9.9.9']
+  tasks:
+    - name: Validate the explicit LAN target
+      ansible.builtin.assert:
+        that:
+          - groups['control'] | length == 1
+          - node_ipv4 in ansible_facts.all_ipv4_addresses
+          - lan_dns_interface is defined
+          - lan_dns_cidr is defined
+          - ansible_facts[lan_dns_interface].ipv4.address == node_ipv4
+          - apps_domain | length <= 248
+          - apps_domain is match('^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
+          - lan_dns_upstreams | length > 0
+          - node_ipv4 not in lan_dns_upstreams
+
+    - name: Wait for first-boot package maintenance without interrupting it
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import contextlib, fcntl, time
+            deadline = time.monotonic() + 3600
+            while time.monotonic() < deadline:
+                try:
+                    with contextlib.ExitStack() as stack:
+                        for path in ['/var/lib/dpkg/lock-frontend', '/var/lib/dpkg/lock']:
+                            stream = stack.enter_context(open(path, 'a'))
+                            fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(10)
+            else:
+                raise SystemExit('Package maintenance still holds its locks after one hour')
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Install the pinned DNS binary without enabling a distro DHCP service
+      ansible.builtin.apt:
+        name: 'dnsmasq-base={{ lan_dns_version }}'
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+        lock_timeout: 300
+      register: dns_package_install
+      until: dns_package_install is succeeded
+      retries: 20
+      delay: 15
+
+    - name: Configure a LAN-only resolver with no DHCP and no system resolver changes
+      ansible.builtin.copy:
+        dest: /etc/nail-soup-dns.conf
+        mode: '0644'
+        validate: /usr/sbin/dnsmasq --test --conf-file=%s
+        content: |
+          # Managed by nail-soup/bootstrap/dns/lan-dns.yml
+          port=53
+          listen-address={{ node_ipv4 }}
+          bind-interfaces
+          no-resolv
+          no-hosts
+          domain-needed
+          bogus-priv
+          cache-size=1000
+          pid-file=/run/nail-soup-dns/dnsmasq.pid
+          local-ttl=60
+          local=/{{ apps_domain }}/
+          address=/{{ apps_domain }}/{{ lan_dns_ingress_ipv4 | default(hostvars[groups['control'][0]].node_ipv4) }}
+          {% for server in lan_dns_upstreams %}
+          server={{ server }}
+          {% endfor %}
+      notify: Restart LAN DNS
+
+    - name: Install the independent DNS service with source network restrictions
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/nail-soup-dns.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Nail Soup LAN DNS (no DHCP)
+          Wants=network-online.target
+          After=network-online.target
+
+          [Service]
+          Type=simple
+          ExecStartPre=/usr/sbin/dnsmasq --test --conf-file=/etc/nail-soup-dns.conf
+          ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/nail-soup-dns.conf --user=dnsmasq
+          Restart=on-failure
+          RestartSec=3
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          PrivateTmp=true
+          RuntimeDirectory=nail-soup-dns
+          RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+          CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_CHOWN
+          IPAddressDeny=any
+          IPAddressAllow={{ lan_dns_cidr }}
+          {% for server in lan_dns_upstreams %}
+          IPAddressAllow={{ server }}/32
+          {% endfor %}
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart LAN DNS
+
+    - name: Apply pending DNS configuration
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable the optional DNS service
+      when: not ansible_check_mode
+      ansible.builtin.systemd_service:
+        name: nail-soup-dns
+        daemon_reload: true
+        enabled: true
+        state: started
+
+  handlers:
+    - name: Restart LAN DNS
+      when: not ansible_check_mode
+      ansible.builtin.systemd_service:
+        name: nail-soup-dns
+        daemon_reload: true
+        state: restarted

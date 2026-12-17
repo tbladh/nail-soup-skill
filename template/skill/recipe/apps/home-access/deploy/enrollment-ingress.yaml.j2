@@ -1,0 +1,39 @@
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: enrollment-operator-only, namespace: home-access}
+spec:
+  ipAllowList:
+    sourceRange: {{ home_access_operator_networks | to_json }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: home-access-enrollment
+  namespace: home-access
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: 'true'
+{% if home_access_operator_only | default(not (home_access_identity_enabled | default(false))) %}
+    traefik.ingress.kubernetes.io/router.middlewares: home-access-enrollment-operator-only@kubernetescrd
+    nail-soup/probe-access: network-restricted
+{% endif %}
+{% if not (home_access_identity_enabled | default(false)) %}
+    nail-soup/display-name: Home Access enrollment
+{% else %}
+    nail-soup/display-name: Home Access
+{% endif %}
+    nail-soup/technologies: home-access,sqlite
+{% if home_access_identity_enabled | default(false) %}
+    nail-soup/description: Password identity, accounts, shared vault and SSO. Passkeys are optional.
+{% else %}
+    nail-soup/description: Restricted identity setup. Vault and protocol issuance are unavailable during enrollment.
+{% endif %}
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: '{{ home_access_host }}'
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: home-access, port: {number: 80}}}

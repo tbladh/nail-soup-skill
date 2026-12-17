@@ -1,0 +1,4 @@
+interface:
+  display_name: "__PRODUCT_TITLE__"
+  short_description: "Agent-led home cluster setup with hands-on guidance"
+  default_prompt: "Use $__PRODUCT_NAME__ to build and verify my home cluster and guide me through the steps that need me."

@@ -1,0 +1,7 @@
+---
+- name: Deploy public certificate downloads independently of Home Nexus
+  hosts: control
+  gather_facts: false
+  become: true
+  tasks:
+    - ansible.builtin.import_tasks: ca-downloads-tasks.yml

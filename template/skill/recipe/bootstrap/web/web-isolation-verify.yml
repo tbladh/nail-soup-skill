@@ -1,0 +1,13 @@
+---
+- name: Verify CA and Nexus deployment isolation
+  hosts: control
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Check boundaries and optionally exercise serial independent redeployments
+      script: "web-isolation-verify.py {{ '--redeploy' if web_exercise_redeploy | default(false) | bool else '' }}"
+      args: {executable: python3}
+      register: isolation_result
+      changed_when: web_exercise_redeploy | default(false) | bool
+    - debug:
+        msg: '{{ isolation_result.stdout | from_json }}'

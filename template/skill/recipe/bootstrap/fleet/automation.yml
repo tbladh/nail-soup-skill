@@ -1,0 +1,53 @@
+---
+- name: Enroll the authorized host automation account
+  hosts: '{{ automation_targets | default("control:workers") }}'
+  gather_facts: false
+  become: true
+  vars:
+    automation_user: infra-automation
+    automation_key: "{{ lookup('ansible.builtin.file', automation_public_key_file) }}"
+  tasks:
+    - name: Verify the controller supplied one Ed25519 public key
+      ansible.builtin.assert:
+        that:
+          - automation_key is match('^ssh-ed25519 [A-Za-z0-9+/=]+([ \t]+[^\r\n]*)?$')
+
+    - name: Create the automation group
+      ansible.builtin.group:
+        name: "{{ automation_user }}"
+        system: true
+
+    - name: Create the key-only host automation account
+      ansible.builtin.user:
+        name: "{{ automation_user }}"
+        group: "{{ automation_user }}"
+        home: "/home/{{ automation_user }}"
+        create_home: true
+        shell: /bin/bash
+        password_lock: true
+        system: true
+
+    - name: Create the automation SSH directory
+      ansible.builtin.file:
+        path: "/home/{{ automation_user }}/.ssh"
+        state: directory
+        owner: "{{ automation_user }}"
+        group: "{{ automation_user }}"
+        mode: '0700'
+
+    - name: Authorize only the designated automation key
+      ansible.builtin.copy:
+        dest: "/home/{{ automation_user }}/.ssh/authorized_keys"
+        owner: "{{ automation_user }}"
+        group: "{{ automation_user }}"
+        mode: '0600'
+        content: "no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc {{ automation_key }}\n"
+
+    - name: Grant passwordless elevation for authorized host administration
+      ansible.builtin.copy:
+        dest: "/etc/sudoers.d/{{ automation_user }}"
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+        content: "{{ automation_user }} ALL=(root) NOPASSWD: ALL\n"

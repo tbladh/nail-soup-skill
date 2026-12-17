@@ -1,0 +1,16 @@
+---
+- name: Update pinned host Alloy while preserving collector configuration and WAL
+  hosts: control:workers:dns_secondary
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - import_tasks: alloy-package-tasks.yml
+    - command: /usr/bin/alloy validate --stability.level=experimental /etc/nail-soup-alloy/config.alloy
+      changed_when: false
+    - systemd_service: {name: alloy, enabled: false, state: stopped}
+    - systemd_service: {name: nail-soup-alloy, state: restarted}
+    - command: systemctl is-active nail-soup-alloy
+      changed_when: false
+    - systemd_service: {name: nail-soup-security, state: restarted}

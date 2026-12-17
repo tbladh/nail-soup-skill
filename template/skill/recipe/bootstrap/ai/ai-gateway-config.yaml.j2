@@ -1,0 +1,41 @@
+model_list:
+{% for backend in ai_backends %}
+{% for model in backend.models %}
+  - model_name: {{ backend.name }}-{{ model.alias }}
+    litellm_params:
+      model: {{ 'ollama' if model.embedding | default(false) else 'ollama_chat' }}/{{ model.name }}
+      api_base: {{ backend.url }}
+      timeout: {{ model.timeout | default(180) }}
+{% if not model.embedding | default(false) %}
+      keep_alive: {{ model.keep_alive | default('5m') | to_json }}
+      num_ctx: {{ model.context | default(8192) }}
+{% if model.reasoning_effort is defined %}
+      reasoning_effort: {{ model.reasoning_effort | to_json }}
+{% endif %}
+{% endif %}
+    model_info:
+      mode: {{ 'embedding' if model.embedding | default(false) else 'chat' }}
+{% if model.tokenizer is defined %}
+      custom_tokenizer: {{ model.tokenizer | to_json }}
+{% endif %}
+{% if model.tools | default(false) %}
+      supports_function_calling: true
+{% endif %}
+{% endfor %}
+{% endfor %}
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  store_model_in_db: false
+  store_prompts_in_spend_logs: false
+  disable_spend_logs: true
+litellm_settings:
+  telemetry: false
+  set_verbose: false
+  drop_params: false
+  request_timeout: 180
+  num_retries: 0
+router_settings:
+  num_retries: 0
+  timeout: 180
+  fallbacks: []

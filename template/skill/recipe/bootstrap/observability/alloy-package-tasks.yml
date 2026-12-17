@@ -1,0 +1,15 @@
+- include_vars: {file: ../../config/observability.json, name: observability_pins}
+- command: dpkg --print-architecture
+  register: alloy_host_arch
+  changed_when: false
+- assert:
+    that: alloy_host_arch.stdout in observability_pins.alloy.hostChecksums
+- get_url:
+    url: 'https://github.com/grafana/alloy/releases/download/{{ observability_pins.alloy.version }}/alloy-{{ observability_pins.alloy.version | regex_replace("^v", "") }}-1.{{ alloy_host_arch.stdout }}.deb'
+    dest: '/var/tmp/nail-soup-alloy-{{ observability_pins.alloy.version }}-{{ alloy_host_arch.stdout }}.deb'
+    checksum: 'sha256:{{ observability_pins.alloy.hostChecksums[alloy_host_arch.stdout] }}'
+    mode: '0644'
+    timeout: 180
+- apt:
+    deb: '/var/tmp/nail-soup-alloy-{{ observability_pins.alloy.version }}-{{ alloy_host_arch.stdout }}.deb'
+    policy_rc_d: 101

@@ -1,0 +1,38 @@
+---
+- name: Publish only curated application catalogue and selected source references
+  hosts: control
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Read current published content for optimistic update
+      ansible.builtin.command:
+        argv: [k3s, kubectl, -n, platform-system, get, configmap, home-nexus-code, -o, json]
+      register: existing
+      changed_when: false
+    - name: Build catalogue-only patch without copying unrelated working-tree code
+      ansible.builtin.command:
+        argv: "{{ ['python3', playbook_dir + '/../../apps/home-nexus/tools/publish-catalog.py'] + (nexus_catalogue_sources | default([]) | map('regex_replace','^','--include-source=') | list) }}"
+        stdin: '{{ existing.stdout | from_json | to_json }}'
+      delegate_to: localhost
+      become: false
+      register: catalogue_patch
+      changed_when: false
+    - name: Allocate a transient patch file
+      ansible.builtin.tempfile:
+        state: file
+        suffix: -nexus-catalog.json
+      register: patch_file
+    - block:
+        - name: Write only the reviewed catalogue patch
+          ansible.builtin.copy:
+            dest: '{{ patch_file.path }}'
+            content: '{{ catalogue_patch.stdout | from_json | to_json }}'
+            mode: '0600'
+        - name: Publish only reviewed fields if the resource has not changed
+          ansible.builtin.command:
+            argv: [k3s, kubectl, -n, platform-system, patch, configmap, home-nexus-code, '--type=json', '--field-manager=nail-soup-nexus', '--patch-file={{ patch_file.path }}']
+      always:
+        - name: Remove the transient patch file
+          ansible.builtin.file:
+            path: '{{ patch_file.path }}'
+            state: absent

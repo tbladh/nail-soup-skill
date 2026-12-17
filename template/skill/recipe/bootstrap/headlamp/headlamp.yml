@@ -1,0 +1,64 @@
+---
+- name: Deploy Headlamp native SSO and exact-subject Kubernetes administration
+  hosts: control
+  gather_facts: false
+  become: true
+  tasks:
+    - assert:
+        that:
+          - groups.control | length == 1
+          - headlamp_access_config is defined
+          - headlamp_ca_file is defined
+    - include_vars: {file: '{{ headlamp_access_config }}', name: headlamp_access}
+    - assert:
+        that:
+          - headlamp_access.allowedSubject is match('^[a-f0-9-]{36}$')
+          - headlamp_access.allowedSubject != '00000000-0000-0000-0000-000000000000'
+          - headlamp_access.origin is match('^https://[a-z0-9.-]+$')
+          - headlamp_access.issuer is match('^https://[a-z0-9.-]+$')
+          - headlamp_access.aliasHost is match('^[a-z0-9.-]+$')
+    - command: k3s kubectl -n platform-system get secret headlamp-oidc -o=jsonpath={.metadata.resourceVersion}
+      register: headlamp_credential_version
+      changed_when: false
+    - set_fact:
+        headlamp_objects: "{{ lookup('template','headlamp.yaml.j2') | from_yaml_all | list }}"
+    - name: Preview only Headlamp-owned resources, including the explicit ownership handoff
+      command:
+        argv: [k3s, kubectl, apply, --server-side, --force-conflicts, --field-manager=nail-soup-headlamp, --dry-run=server, -f, '-']
+        stdin: "{{ {'apiVersion':'v1','kind':'List','items':headlamp_objects} | to_json }}"
+      changed_when: false
+    - name: Reconcile Headlamp independently of CA and shared ingress maintenance
+      command:
+        argv: [k3s, kubectl, apply, --server-side, --force-conflicts, --field-manager=nail-soup-headlamp, -f, '-']
+        stdin: "{{ {'apiVersion':'v1','kind':'List','items':headlamp_objects | rejectattr('kind','in',['Ingress','Middleware']) | list} | to_json }}"
+    - command: k3s kubectl -n platform-system rollout status deployment/headlamp --timeout=240s
+      changed_when: false
+    - command: k3s kubectl -n platform-system get pods -l app=headlamp -o json
+      register: headlamp_pods
+      changed_when: false
+    - name: Drain the previous backend before changing any authentication gate
+      command:
+        argv: [k3s, kubectl, -n, platform-system, wait, --for=delete, 'pod/{{ item.metadata.name }}', --timeout=120s]
+      loop: "{{ (headlamp_pods.stdout | from_json)['items'] | selectattr('metadata.deletionTimestamp','defined') | list }}"
+      loop_control: {label: '{{ item.metadata.name }}'}
+      changed_when: false
+    - name: Confirm Headlamp's service account cannot perform cluster operations
+      command:
+        argv: [k3s, kubectl, auth, can-i, list, nodes, '--as=system:serviceaccount:platform-system:headlamp']
+      register: pod_rights
+      failed_when: pod_rights.stdout != 'no'
+      changed_when: false
+    - name: Confirm the exact approved human subject has full administration
+      command:
+        argv: [k3s, kubectl, auth, can-i, '*', '*', '--as=home-access:{{ headlamp_access.allowedSubject }}']
+      register: human_rights
+      failed_when: human_rights.stdout != 'yes'
+      changed_when: false
+    - copy: {src: headlamp-backend-check.py, dest: /usr/local/lib/headlamp-backend-check.py, mode: '0700'}
+    - name: Prove the native backend rejects anonymous cluster reads before publishing it
+      command: python3 /usr/local/lib/headlamp-backend-check.py
+      changed_when: false
+    - name: Publish only after readiness, draining and backend authorization checks
+      command:
+        argv: [k3s, kubectl, apply, --server-side, --force-conflicts, --field-manager=nail-soup-headlamp, -f, '-']
+        stdin: "{{ {'apiVersion':'v1','kind':'List','items':headlamp_objects | selectattr('kind','in',['Ingress','Middleware']) | list} | to_json }}"

@@ -1,0 +1,44 @@
+---
+- name: Reset optional Grafana authentication render arguments
+  ansible.builtin.set_fact:
+    grafana_sso_render_args: []
+- name: Observe existing Grafana authentication ownership
+  ansible.builtin.command:
+    argv: [k3s, kubectl, -n, home-observability, get, deployment, grafana, --ignore-not-found, -o, json]
+  register: grafana_current
+  changed_when: false
+- name: Retain the installed SSO boundary during routine upgrades
+  ansible.builtin.assert:
+    that: >-
+      grafana_current.stdout | trim == '' or
+      (grafana_current.stdout | from_json).get('metadata', {}).get('annotations', {}).get('nail-soup/grafana-sso') != 'true' or
+      grafana_sso_config is defined
+    fail_msg: Grafana already uses SSO. Supply its owning policy and public CA rather than rendering a native-login downgrade.
+- name: Bind the selected client, trust and observed credential version
+  when: grafana_sso_config is defined
+  block:
+    - ansible.builtin.assert:
+        that: grafana_sso_ca_file is defined
+        fail_msg: Supply the selected issuer's public CA file on the controller.
+    - name: Verify controller inputs exist before rendering
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop: ['{{ grafana_sso_config }}', '{{ grafana_sso_ca_file }}']
+      delegate_to: localhost
+      become: false
+      register: grafana_inputs
+    - ansible.builtin.assert:
+        that: grafana_inputs.results | selectattr('stat.isreg', 'defined') | selectattr('stat.isreg') | list | length == 2
+    - name: Observe the delivered credential version without reading its value
+      ansible.builtin.command:
+        argv: [k3s, kubectl, -n, home-observability, get, secret, grafana-oidc, -o, 'jsonpath={.metadata.resourceVersion}']
+      register: grafana_secret_version
+      changed_when: false
+    - ansible.builtin.set_fact:
+        grafana_sso_render_args:
+          - --grafana-sso-policy
+          - '{{ grafana_sso_config }}'
+          - --grafana-sso-ca
+          - '{{ grafana_sso_ca_file }}'
+          - --grafana-sso-secret-version
+          - '{{ grafana_secret_version.stdout }}'

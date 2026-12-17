@@ -1,0 +1,131 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: home-ai-spare-gpu
+value: -1000
+globalDefault: false
+preemptionPolicy: Never
+description: Warm quick responder; yields its GPU to ordinary or higher-priority workloads.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: gpu-models, namespace: home-ai}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests: {storage: 15Gi}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: gpu-inference-start, namespace: home-ai}
+data:
+  start.sh: {{ lookup('file', playbook_dir + '/gpu-inference-start.sh') | to_json }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gpu-ollama, namespace: home-ai}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: gpu-ollama}
+  template:
+    metadata:
+      labels: {app: gpu-ollama}
+      annotations:
+        checksum/start: {{ lookup('file', playbook_dir + '/gpu-inference-start.sh') | hash('sha256') }}
+    spec:
+      automountServiceAccountToken: false
+      priorityClassName: home-ai-spare-gpu
+      runtimeClassName: nvidia
+      nodeSelector: {nail-soup.io/nvidia-gpu: 'true', kubernetes.io/hostname: '{{ gpu_inference_worker }}'}
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        appArmorProfile: {type: Localhost, localhostProfile: home-ai-container}
+      containers:
+        - name: ollama
+          image: {{ gpu_inference_image }}
+          command: [bash, /scripts/start.sh]
+          env:
+            - {name: OLLAMA_HOST, value: '0.0.0.0:11434'}
+            - {name: HOME, value: /tmp}
+            - {name: OLLAMA_MODELS, value: /models}
+            - {name: CUDA_CACHE_PATH, value: /models/cuda-cache}
+            - {name: OLLAMA_NO_CLOUD, value: '1'}
+            - {name: OLLAMA_KEEP_ALIVE, value: '-1m'}
+            - {name: OLLAMA_CONTEXT_LENGTH, value: '{{ gpu_inference_context }}'}
+            - {name: OLLAMA_NUM_PARALLEL, value: '1'}
+            - {name: OLLAMA_MAX_LOADED_MODELS, value: '1'}
+            - {name: OLLAMA_MAX_QUEUE, value: '2'}
+            - {name: QUICK_MODEL, value: '{{ gpu_inference_model }}'}
+            - {name: MODEL_MANIFEST_SHA256, value: '{{ gpu_inference_manifest_sha256 }}'}
+            - {name: MODEL_LOCAL_MANIFEST_SHA256, value: '{{ gpu_inference_local_manifest_sha256 }}'}
+          ports: [{containerPort: 11434}]
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {memory: '{{ gpu_inference_memory_limit }}', nvidia.com/gpu: 1}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          startupProbe:
+            exec:
+              command: [bash, -ec, 'test -f /tmp/quick-model-ready && ollama ps | grep -F "$QUICK_MODEL"']
+            failureThreshold: 120
+            periodSeconds: 5
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command: [bash, -ec, 'test -f /tmp/quick-model-ready && ollama ps | grep -F "$QUICK_MODEL"']
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            exec: {command: [ollama, list]}
+            periodSeconds: 30
+            timeoutSeconds: 5
+          volumeMounts:
+            - {name: models, mountPath: /models}
+            - {name: start, mountPath: /scripts, readOnly: true}
+      volumes:
+        - {name: models, persistentVolumeClaim: {claimName: gpu-models}}
+        - {name: start, configMap: {name: gpu-inference-start}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gpu-ollama, namespace: home-ai}
+spec:
+  selector: {app: gpu-ollama}
+  ports: [{port: 11434, targetPort: 11434}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: gpu-ollama-ingress, namespace: home-ai}
+spec:
+  podSelector:
+    matchLabels: {app: gpu-ollama}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: litellm}}}]
+      ports: [{protocol: TCP, port: 11434}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: gpu-model-downloads, namespace: home-ai}
+spec:
+  podSelector:
+    matchLabels: {app: gpu-ollama}
+  policyTypes: [Egress]
+{% if gpu_allow_downloads | default(true) | bool %}
+  egress:
+    - ports: [{protocol: TCP, port: 443}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+{% else %}
+  egress: []
+{% endif %}

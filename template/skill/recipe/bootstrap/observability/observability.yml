@@ -1,0 +1,128 @@
+---
+- import_playbook: observability-access.yml
+
+- name: Deploy modest single-node LGTM services with persistent SSD volumes
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Require explicit Grafana publication inputs before reconciliation
+      ansible.builtin.assert:
+        that:
+          - grafana_origin is defined
+          - grafana_operator_networks is defined
+          - grafana_operator_networks | length > 0
+    - name: Preserve installed Grafana authentication during a full reconciliation
+      ansible.builtin.import_tasks: grafana-sso-render-tasks.yml
+    - name: Install a scoped profile for the known Ubuntu/containerd stacked-signal issue
+      copy:
+        dest: /etc/apparmor.d/home-observability-container
+        content: "{{ lookup('file','../ai/ai-container.apparmor') | replace('home-ai-container','home-observability-container') }}\n"
+        mode: '0644'
+      tags: [obs_config]
+    - name: Load only the telemetry profile without changing host-wide confinement
+      command: apparmor_parser -r -W /etc/apparmor.d/home-observability-container
+      changed_when: false
+      tags: [obs_config]
+    - name: Require paired mount and UUID overrides
+      assert:
+        that: (observability_mount is defined) == (observability_mount_uuid is defined)
+    - command:
+        argv: [findmnt, -rn, -o, UUID, --mountpoint, "{{ observability_mount | default('/srv/nail-soup-backup') }}"]
+      register: obs_mount
+      changed_when: false
+      failed_when: obs_mount.rc != 0 or not obs_mount.stdout or obs_mount.stdout != (observability_mount_uuid | default(backup_filesystem_uuid | default('')))
+    - command:
+        argv: "{{ ['python3', playbook_dir + '/observability-build.py', inventory_hostname, '--grafana-origin', grafana_origin, '--allowed-addresses', groups['control'] | union(groups.get('workers', [])) | union(groups.get('dns_secondary',[])) | map('extract',hostvars,'node_ipv4') | sort | to_json] + (['--frame-origins', grafana_frame_origins | to_json] if grafana_frame_origins is defined else []) + grafana_sso_render_args }}"
+      tags: [obs_config]
+      delegate_to: localhost
+      become: false
+      register: obs_resources
+      changed_when: false
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-observability, -f, '-']
+        stdin: '{{ obs_resources.stdout | from_json | to_json }}'
+      tags: [obs_config]
+    - command: k3s kubectl -n home-observability rollout status deployment/{{ item }} --timeout=240s
+      loop: [loki, mimir, tempo, grafana]
+      changed_when: false
+    - command: python3 /usr/local/lib/nail-soup-grafana-bootstrap.py
+      changed_when: false
+    - ansible.builtin.import_tasks: grafana-publish-tasks.yml
+    - ansible.builtin.import_tasks: grafana-sso-check-tasks.yml
+    - command: k3s kubectl -n home-observability get services -o json
+      register: obs_services
+      changed_when: false
+    - set_fact:
+        observability_services: "{{ dict((obs_services.stdout | from_json)['items'] | map(attribute='metadata.name') | zip((obs_services.stdout | from_json)['items'] | map(attribute='spec.clusterIP'))) }}"
+    - name: Load explicitly approved application metric endpoints
+      include_vars:
+        file: ../../config/observability-targets.json
+        name: observability_targets
+    - command: k3s kubectl -n {{ item.namespace }} get service {{ item.service }} -o json
+      loop: '{{ observability_targets.metrics }}'
+      register: app_metric_services
+      changed_when: false
+    - file: {path: /etc/nail-soup-review, state: directory, mode: '0700'}
+    - copy: {src: telemetry-relay.py, dest: /usr/local/lib/nail-soup-telemetry-relay.py, mode: '0644'}
+    - copy:
+        dest: /etc/nail-soup-review/telemetry-relay.json
+        mode: '0600'
+        content: "{{ {'bind':node_ipv4,'allowed':groups['control'] | union(groups.get('workers', [])) | union(groups.get('dns_secondary',[])) | map('extract',hostvars,'node_ipv4') | sort,'expectedNodes':groups['control'] | union(groups.get('workers', [])) | union(groups.get('dns_secondary',[])) | sort,'services':observability_services} | to_json }}"
+    - copy:
+        dest: /etc/systemd/system/nail-soup-telemetry-relay.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Write-only telemetry relay from enrolled LAN nodes
+          Wants=network-online.target
+          After=k3s.service network-online.target
+          [Service]
+          ExecStart=/usr/bin/python3 -B /usr/local/lib/nail-soup-telemetry-relay.py
+          Restart=on-failure
+          RestartSec=15s
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          PrivateTmp=true
+          MemoryMax=192M
+          [Install]
+          WantedBy=multi-user.target
+    - systemd_service: {name: nail-soup-telemetry-relay, enabled: true, daemon_reload: true, state: restarted}
+
+- name: Retain and forward local host and container telemetry
+  hosts: control:workers:dns_secondary
+  become: true
+  gather_facts: false
+  serial: 1
+  tasks:
+    - import_tasks: alloy-package-tasks.yml
+    - systemd_service: {name: alloy, enabled: false, state: stopped}
+    - file: {path: '{{ item }}', state: directory, mode: '0700'}
+      loop: [/etc/nail-soup-alloy, /var/lib/nail-soup-alloy]
+    - template: {src: alloy.config.j2, dest: /etc/nail-soup-alloy/config.alloy, mode: '0600'}
+    - command: /usr/bin/alloy validate --stability.level=experimental /etc/nail-soup-alloy/config.alloy
+      changed_when: false
+    - copy:
+        dest: /etc/systemd/system/nail-soup-alloy.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Local journal/container logs and node metrics to LGTM
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          ExecStart=/usr/bin/alloy run --stability.level=experimental --server.http.listen-addr=127.0.0.1:12345 --storage.path=/var/lib/nail-soup-alloy /etc/nail-soup-alloy/config.alloy
+          Restart=on-failure
+          RestartSec=10
+          UMask=0077
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          PrivateTmp=true
+          ReadWritePaths=/var/lib/nail-soup-alloy
+          MemoryMax=512M
+          CPUQuota=50%
+          [Install]
+          WantedBy=multi-user.target
+    - systemd_service: {name: nail-soup-alloy, daemon_reload: true, enabled: true, state: restarted}

@@ -1,0 +1,113 @@
+---
+- name: Maintain pinned infrastructure controller security releases
+  hosts: control
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.include_vars:
+        file: ../../config/platform-security.json
+        name: platform_security
+    - ansible.builtin.assert:
+        that:
+          - groups.control | length == 1
+          - platform_component is defined
+          - platform_component in ['traefik', 'localPath']
+
+    - name: Record claim identities before the controller change
+      ansible.builtin.command: k3s kubectl get pvc -A -o json
+      register: claims_before
+      changed_when: false
+
+    - name: Prepare the owned Traefik chart override with preserved client addresses
+      ansible.builtin.set_fact:
+        controller_manifest:
+          apiVersion: helm.cattle.io/v1
+          kind: HelmChartConfig
+          metadata: {name: traefik, namespace: kube-system}
+          spec:
+            valuesContent: |
+              image:
+                registry: docker.io
+                repository: library/traefik
+                tag: {{ platform_security.traefik.image.split(':', 1)[1] }}
+              nodeSelector:
+                node-role.kubernetes.io/control-plane: 'true'
+              service:
+                spec:
+                  externalTrafficPolicy: Local
+      when: platform_component == 'traefik'
+
+    - name: Read the K3s-owned local-storage source without altering it
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/k3s/server/manifests/local-storage.yaml
+      register: packaged_storage
+      when: platform_component == 'localPath'
+
+    - name: Retain the packaged deployment spec and change only its image
+      ansible.builtin.set_fact:
+        controller_manifest: "{{ (packaged_storage.content | b64decode | from_yaml_all | selectattr('kind','equalto','Deployment') | selectattr('metadata.name','equalto','local-path-provisioner') | list | first) }}"
+      when: platform_component == 'localPath'
+
+    - name: Pin the local-path container without changing storage paths or permissions
+      ansible.builtin.set_fact:
+        controller_manifest: "{{ controller_manifest | combine({'spec': {'template': {'spec': {'containers': [controller_manifest.spec.template.spec.containers[0] | combine({'image': platform_security.localPath.image})]}}}}, recursive=true) }}"
+      when: platform_component == 'localPath'
+
+    - name: Preview the exact controller manifest at the management API
+      ansible.builtin.command:
+        argv: [k3s, kubectl, apply, --dry-run=server, -f, '-']
+        stdin: '{{ controller_manifest | to_json }}'
+      changed_when: false
+
+    - name: Skip only the bundled local-storage manifest without uninstalling resources
+      ansible.builtin.copy:
+        dest: /var/lib/rancher/k3s/server/manifests/local-storage.yaml.skip
+        content: "Owned image override: nail-soup-local-storage.yaml; preserve original resources.\n"
+        mode: '0644'
+      when: platform_component == 'localPath'
+
+    - name: Persist the controller manifest for K3s reconciliation after restart
+      ansible.builtin.copy:
+        dest: "/var/lib/rancher/k3s/server/manifests/nail-soup-{{ 'traefik-security' if platform_component == 'traefik' else 'local-storage' }}.yaml"
+        content: '{{ controller_manifest | to_nice_yaml }}'
+        mode: '0644'
+
+    - name: Apply the same persisted controller source
+      ansible.builtin.command:
+        argv: [k3s, kubectl, apply, -f, '-']
+        stdin: '{{ controller_manifest | to_json }}'
+
+    - name: Wait for the ingress source-address policy to reconcile
+      ansible.builtin.command: k3s kubectl -n kube-system get service traefik -o json
+      register: ingress_service
+      until: (ingress_service.stdout | from_json).spec.externalTrafficPolicy == 'Local'
+      retries: 48
+      delay: 5
+      changed_when: false
+      when: platform_component == 'traefik'
+
+    - name: Wait until the intended immutable image is actually deployed
+      ansible.builtin.command:
+        argv: [k3s, kubectl, -n, kube-system, get, deployment, '{{ "traefik" if platform_component == "traefik" else "local-path-provisioner" }}', -o, json]
+      register: installed_controller
+      until:
+        - installed_controller.rc == 0
+        - (platform_security[platform_component].image.split('@')[1]) in (installed_controller.stdout | from_json).spec.template.spec.containers[0].image
+        - platform_component != 'traefik' or (installed_controller.stdout | from_json).spec.template.spec.nodeSelector.get('node-role.kubernetes.io/control-plane', '') == 'true'
+      retries: 48
+      delay: 5
+      changed_when: false
+
+    - name: Require the new controller rollout to complete
+      ansible.builtin.command:
+        argv: [k3s, kubectl, -n, kube-system, rollout, status, 'deployment/{{ "traefik" if platform_component == "traefik" else "local-path-provisioner" }}', --timeout=180s]
+      changed_when: false
+
+    - name: Verify that no persistent claim was deleted or recreated
+      ansible.builtin.command: k3s kubectl get pvc -A -o json
+      register: claims_after
+      changed_when: false
+
+    - ansible.builtin.assert:
+        that: (claims_before.stdout | from_json)['items'] | map(attribute='metadata.uid') | sort | list == (claims_after.stdout | from_json)['items'] | map(attribute='metadata.uid') | sort | list

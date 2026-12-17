@@ -1,0 +1,38 @@
+---
+- name: Register the exact Nexus client and preserve private recovery
+  hosts: control
+  gather_facts: false
+  become: true
+  tasks:
+    - assert:
+        that:
+          - groups.control | length == 1
+          - nexus_access_config is defined
+    - include_vars: {file: '{{ nexus_access_config }}', name: nexus_access}
+    - copy:
+        dest: /etc/home-nexus-sso-policy.json
+        content: '{{ nexus_access | to_nice_json }}'
+        mode: '0600'
+    - copy: {src: nexus-sso.py, dest: /usr/local/lib/nail-soup-nexus-sso.py, mode: '0700'}
+    - copy: {src: ../home-access/home-access-backup.py, dest: /usr/local/lib/home-access-backup.py, mode: '0700'}
+    - name: Back up before configuring an explicitly approved agent deadline
+      systemd: {name: home-access-backup.service, state: started}
+      when: nexus_access.agentSubject is defined
+    - name: Apply the exact approved agent policy, never a recomputed duration
+      command:
+        argv: [k3s, kubectl, -n, home-access, set, env, deployment/home-access,
+               'HomeAccess__AgentSubject={{ nexus_access.agentSubject }}', 'HomeAccess__AgentExpiresAt={{ nexus_access.agentExpiresAt }}',
+               --field-manager=nail-soup-home-access]
+      when: nexus_access.agentSubject is defined
+    - command: k3s kubectl -n home-access rollout status deployment/home-access --timeout=240s
+      changed_when: false
+      when: nexus_access.agentSubject is defined
+    - command: python3 /usr/local/lib/nail-soup-nexus-sso.py /etc/home-nexus-sso-policy.json
+      changed_when: false
+    - systemd: {name: home-access-backup.service, state: started}
+    - file: {path: /usr/local/lib/nail-soup-review, state: directory, mode: '0755'}
+    - name: Keep the host-owned collector independent of human browser sessions
+      copy:
+        src: ../../apps/home-nexus/src/review.py
+        dest: /usr/local/lib/nail-soup-review/review.py
+        mode: '0644'

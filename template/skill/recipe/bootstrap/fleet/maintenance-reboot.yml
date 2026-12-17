@@ -1,0 +1,54 @@
+---
+- name: Reboot explicitly selected enrolled hosts one at a time
+  hosts: '{{ maintenance_targets | mandatory }}'
+  serial: 1
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require independent key-only elevation
+      ansible.builtin.command: id -u
+      register: elevated
+      changed_when: false
+      failed_when: elevated.stdout != '0'
+
+    - name: Require the expected kernel to be installed before reboot
+      ansible.builtin.stat:
+        path: '/boot/vmlinuz-{{ expected_kernel | mandatory }}'
+      register: boot_kernel
+
+    - ansible.builtin.assert:
+        that: boot_kernel.stat.exists
+
+    - name: Prevent new scheduling on a worker during its reboot
+      ansible.builtin.command: 'k3s kubectl cordon {{ inventory_hostname }}'
+      delegate_to: '{{ groups.control[0] }}'
+      when: inventory_hostname in groups.get('workers', [])
+
+    - name: Reboot with pinned SSH recovery and verify a new boot
+      ansible.builtin.reboot:
+        reboot_timeout: 420
+        connect_timeout: 10
+        post_reboot_delay: 15
+        test_command: systemctl is-system-running --wait
+
+    - name: Verify the activated kernel
+      ansible.builtin.command: uname -r
+      register: activated_kernel
+      changed_when: false
+      failed_when: activated_kernel.stdout != expected_kernel
+
+    - name: Require Kubernetes readiness before scheduling again
+      ansible.builtin.command: 'k3s kubectl wait --for=condition=Ready node/{{ inventory_hostname }} --timeout=180s'
+      delegate_to: '{{ groups.control[0] }}'
+      changed_when: false
+
+    - name: Return a healthy worker to scheduling
+      ansible.builtin.command: 'k3s kubectl uncordon {{ inventory_hostname }}'
+      delegate_to: '{{ groups.control[0] }}'
+      when: inventory_hostname in groups.get('workers', [])
+
+    - name: Refresh host security evidence on the new boot
+      ansible.builtin.systemd_service:
+        name: nail-soup-security.service
+        state: restarted

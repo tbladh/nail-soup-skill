@@ -1,0 +1,64 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: trust-downloads
+  namespace: platform-system
+spec:
+  selector:
+    app: trust-downloads
+  ports:
+    - port: 80
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: trust-downloads-http
+  namespace: platform-system
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: ca.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: trust-downloads
+                port:
+                  number: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ca-https
+  namespace: platform-system
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [ca.local]
+      secretName: site-web-tls
+  rules:
+    - host: ca.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: trust-downloads
+                port: {number: 80}
+    - host: ca.{{ apps_domain | default('apps.home.arpa') }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: trust-downloads
+                port: {number: 80}

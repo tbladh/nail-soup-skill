@@ -1,0 +1,204 @@
+---
+- name: Retain node journals and observe local access metadata
+  hosts: control:workers:dns_secondary
+  become: true
+  gather_facts: false
+  serial: 1
+  tasks:
+    - file: {path: /etc/systemd/journald.conf.d, state: directory, mode: '0755'}
+    - file: {path: /var/log/journal, state: directory, mode: '2755', group: systemd-journal}
+    - copy:
+        dest: /etc/systemd/journald.conf.d/60-nail-soup-retention.conf
+        mode: '0644'
+        content: |
+          [Journal]
+          Storage=persistent
+          SystemMaxUse=512M
+          SystemKeepFree=2G
+          MaxRetentionSec=14day
+    - systemd_service: {name: systemd-journald, state: restarted}
+    - command: journalctl --flush
+      changed_when: false
+    - file: {path: /var/lib/nail-soup-observer, state: directory, mode: '0755'}
+    - copy: {src: ../../apps/home-nexus/src/access_observer.py, dest: /usr/local/lib/nail-soup-access.py, mode: '0644'}
+      tags: [access_code]
+    - copy:
+        dest: /etc/systemd/system/nail-soup-access.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Public key fingerprints and access configuration digests
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/python3 /usr/local/lib/nail-soup-access.py
+          UMask=0077
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ReadWritePaths=/var/lib/nail-soup-observer
+          PrivateTmp=true
+    - copy:
+        dest: /etc/systemd/system/nail-soup-access.timer
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Observe local access fingerprints every minute
+          [Timer]
+          OnBootSec=30s
+          OnUnitActiveSec=60s
+          [Install]
+          WantedBy=timers.target
+    - systemd_service: {name: nail-soup-access.service, daemon_reload: true, state: restarted}
+      tags: [access_code]
+    - systemd_service: {name: nail-soup-access.timer, enabled: true, state: started}
+    - name: Update the standalone DNS projection with public access fingerprints
+      copy: {src: ../../apps/home-nexus/src/dns-host-status.py, dest: /usr/local/lib/dns-host-status.py, mode: '0644'}
+      when: inventory_hostname in groups.get('dns_secondary',[])
+      tags: [dns_status]
+    - name: Reload only the Pi status service, preserving DNS and enrollment
+      systemd_service: {name: nail-soup-dns-status.service, state: restarted}
+      when: inventory_hostname in groups.get('dns_secondary',[])
+      tags: [dns_status]
+
+- name: Retained operations evidence and hourly overview reviewer
+  tags: [review_services]
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Validate explicit schedule selection
+      assert:
+        that: review_enable is boolean
+      when: review_enable is defined
+    - file: {path: '{{ item }}', state: directory, mode: '0700'}
+      loop: [/var/lib/nail-soup-review, /etc/nail-soup-review, /var/log/nail-soup]
+    - file: {path: /usr/local/lib/nail-soup-review, state: directory, mode: '0755'}
+    - copy: {src: '../../apps/home-nexus/src/{{ item }}', dest: '/usr/local/lib/nail-soup-review/{{ item }}', mode: '0644'}
+      loop: [review.py, review_prompt.txt, observability.py, service_errors.py]
+      tags: [review_code]
+    - copy:
+        dest: /etc/nail-soup-review/config.json
+        mode: '0600'
+        content: "{{ {'nexus':(lookup('file',playbook_dir+'/../../config/nexus-review.json') | from_json).nexus,'gateway':(lookup('file',playbook_dir+'/../../config/nexus-review.json') | from_json).gateway,'model':(lookup('file',playbook_dir+'/../../config/nexus-review.json') | from_json).model,'ca':'/etc/nail-soup-review/root-ca.crt','reviewContextTokens':(lookup('file',playbook_dir+'/../../config/gpu-inference.json') | from_json).gpu_inference_context,'expectedNodes':groups['control'] | union(groups.get('workers', [])) | union(groups.get('dns_secondary',[])) | sort} | to_json }}"
+      tags: [review_code]
+    - copy:
+        dest: /etc/systemd/system/nail-soup-review-collect.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Retain projected operations observations
+          After=k3s.service network-online.target
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/python3 -B /usr/local/lib/nail-soup-review/review.py collect
+          UMask=0077
+          TimeoutStartSec=180
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          PrivateTmp=true
+          ReadWritePaths=/var/lib/nail-soup-review /var/lib/nail-soup-observer
+    - copy:
+        dest: /etc/systemd/system/nail-soup-review.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Generate one operations packet and review through LiteLLM
+          After=k3s.service network-online.target
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/python3 -B /usr/local/lib/nail-soup-review/review.py cycle
+          UMask=0077
+          TimeoutStartSec=6min
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          PrivateTmp=true
+          ReadWritePaths=/var/lib/nail-soup-review /var/lib/nail-soup-observer
+    - copy:
+        dest: '/etc/systemd/system/{{ item.name }}.timer'
+        mode: '0644'
+        content: |
+          [Unit]
+          Description={{ item.description }}
+          [Timer]
+          {{ item.schedule }}
+          Persistent=true
+          [Install]
+          WantedBy=timers.target
+      loop:
+        - {name: nail-soup-review-collect, description: Retain minute observations without inference, schedule: 'OnCalendar=minutely'}
+        - {name: nail-soup-review, description: Hourly overview review, schedule: 'OnCalendar=hourly'}
+    - systemd_service: {name: nail-soup-review-collect.service, daemon_reload: true, state: restarted}
+    - systemd_service: {name: nail-soup-review-collect.timer, enabled: true, state: started}
+    - name: Provision inference only for the selected reviewer
+      when: review_enable | default(false)
+      block:
+        - copy: {src: "{{ playbook_dir + '/../../.local/site-ca/root-ca.crt' }}", dest: /etc/nail-soup-review/root-ca.crt, mode: '0644'}
+        - name: Reconcile inference-only reviewer credential
+          command: python3 {{ playbook_dir }}/nexus-review-bootstrap.py
+          delegate_to: localhost
+          become: false
+          changed_when: false
+          no_log: true
+        - name: Install only the scoped reviewer credential
+          copy:
+            dest: /etc/nail-soup-review/gateway-key
+            mode: '0600'
+            content: "{{ (lookup('file',playbook_dir+'/../../.local/nexus-review/credential.json') | from_json).api_key }}\n"
+          no_log: true
+    - name: Reconcile the hourly schedule only on explicit selection
+      systemd_service:
+        name: nail-soup-review.timer
+        enabled: "{{ review_enable }}"
+        state: "{{ 'started' if review_enable else 'stopped' }}"
+      when: review_enable is defined
+    - name: Keep API audit changes and their restart behind the backup mount check
+      when: backup_filesystem_uuid is defined
+      block:
+        - name: Require existing encrypted backup drive and independent administration
+          command: findmnt -rn -o UUID --mountpoint /srv/nail-soup-backup
+          register: review_mount
+          changed_when: false
+          failed_when: review_mount.rc != 0 or not review_mount.stdout or review_mount.stdout != backup_filesystem_uuid
+        - name: Log credential and permission writes without request or response bodies
+          copy:
+            dest: /etc/nail-soup-review/audit-policy.yaml
+            mode: '0600'
+            content: |
+              apiVersion: audit.k8s.io/v1
+              kind: Policy
+              omitStages: [RequestReceived]
+              rules:
+                - level: Metadata
+                  verbs: [create, update, patch, delete, deletecollection]
+                  resources:
+                    - group: ''
+                      resources: [secrets, serviceaccounts, serviceaccounts/token]
+                    - group: rbac.authorization.k8s.io
+                      resources: ['*']
+                    - group: certificates.k8s.io
+                      resources: ['*']
+                - level: None
+          register: audit_policy
+        - file: {path: /etc/rancher/k3s/config.yaml.d, state: directory, mode: '0700'}
+        - name: Add audit configuration without replacing existing server options
+          copy:
+            dest: /etc/rancher/k3s/config.yaml.d/70-nail-soup-audit.yaml
+            mode: '0600'
+            content: |
+              kube-apiserver-arg+:
+                - audit-policy-file=/etc/nail-soup-review/audit-policy.yaml
+                - audit-log-path=/var/log/nail-soup/audit.log
+                - audit-log-maxage=14
+                - audit-log-maxbackup=8
+                - audit-log-maxsize=10
+          register: audit_config
+        - name: Apply audit policy on the single control plane
+          systemd_service: {name: k3s, state: restarted}
+          when: audit_config.changed or audit_policy.changed
+        - command: k3s kubectl wait --for=condition=Ready nodes --all --timeout=180s
+          register: review_ready
+          retries: 5
+          delay: 5
+          until: review_ready.rc == 0
+          changed_when: false

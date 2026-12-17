@@ -1,0 +1,201 @@
+---
+- name: Validate the cluster inventory and host assignments
+  hosts: control:workers
+  any_errors_fatal: true
+  tasks:
+    - name: Require exactly one x64 control-plane host and matching addresses
+      ansible.builtin.assert:
+        that:
+          - groups.get('control', []) | length == 1
+          - inventory_hostname not in groups.get('control', []) or inventory_hostname not in groups.get('workers', [])
+          - ansible_facts.architecture == 'x86_64'
+          - ansible_facts.hostname == inventory_hostname
+          - node_ipv4 in ansible_facts.all_ipv4_addresses
+
+    - name: Read the current service assignments
+      ansible.builtin.service_facts:
+
+    - name: Keep existing nodes in their assigned roles
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname not in groups['control'] or 'k3s-agent.service' not in ansible_facts.services
+          - inventory_hostname not in groups.get('workers', []) or 'k3s.service' not in ansible_facts.services
+
+- name: Bootstrap the control plane
+  hosts: control
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  vars:
+    k3s_role: server
+    k3s_service: k3s
+    k3s_server_config:
+      node-ip: "{{ node_ipv4 }}"
+      tls-san: ["{{ node_ipv4 }}"]
+      secrets-encryption: true
+      agent-token-file: /etc/rancher/k3s/agent-secret
+    k3s_config: >-
+      {{ k3s_server_config | combine(k3s_network | default({}))
+         | combine({'flannel-iface': k3s_flannel_interface}
+         if k3s_flannel_interface is defined else {}) }}
+  tasks:
+    - name: Accept only a complete site network override
+      assert:
+        that:
+          - k3s_network is mapping
+          - k3s_network.keys() | sort == ['cluster-cidr', 'cluster-dns', 'service-cidr']
+      when: k3s_network is defined
+    - name: Check alternative ranges against the control address
+      command:
+        argv:
+          - python3
+          - -c
+          - |
+            import ipaddress, json, sys
+            net = json.loads(sys.argv[1])
+            pod, svc = (ipaddress.IPv4Network(net[k]) for k in ('cluster-cidr', 'service-cidr'))
+            dns = ipaddress.IPv4Address(net['cluster-dns'])
+            if pod.overlaps(svc) or not svc[1] < dns < svc.broadcast_address:
+                sys.exit('Check overlapping ranges or service DNS address')
+            for addr in sys.argv[2:]:
+                if ipaddress.IPv4Address(addr) in svc or ipaddress.IPv4Address(addr) in pod:
+                    sys.exit('Node address overlaps cluster network')
+          - "{{ k3s_network | default({}) | to_json }}"
+          - "{{ node_ipv4 }}"
+      when: k3s_network is defined
+      changed_when: false
+    - stat: {path: /var/lib/rancher/k3s/server/db}
+      register: existing_datastore
+    - name: Preserve enrolled network settings even when overrides are omitted
+      when: existing_datastore.stat.exists
+      block:
+        - slurp: {src: /etc/rancher/k3s/config.yaml}
+          register: prior_server_config
+          no_log: true
+        - assert:
+            that: (prior_server_config.content | b64decode | from_yaml).get(item) == k3s_config.get(item)
+            fail_msg: Refusing to renumber the enrolled cluster. Restore its network settings.
+          loop: [cluster-cidr, service-cidr, cluster-dns]
+    - name: Keep the canonical PVC path on the selected data disk
+      when: k3s_storage_uuid is defined
+      block:
+        - command: findmnt -rn -o UUID --mountpoint /var/lib/rancher/k3s/storage
+          register: storage_mount
+          changed_when: false
+          failed_when: storage_mount.rc != 0 or not storage_mount.stdout or storage_mount.stdout != k3s_storage_uuid
+        - file: {path: /etc/systemd/system/k3s.service.d, state: directory, mode: '0755'}
+        - copy:
+            dest: /etc/systemd/system/k3s.service.d/storage.conf
+            mode: '0644'
+            content: |
+              [Unit]
+              RequiresMountsFor=/var/lib/rancher/k3s/storage
+              ConditionPathIsMountPoint=/var/lib/rancher/k3s/storage
+          register: storage_dependency
+        - systemd_service: {daemon_reload: true}
+          when: storage_dependency.changed
+    - name: Create the K3s configuration directory
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        mode: '0700'
+
+    - name: Check for an existing agent secret
+      ansible.builtin.stat:
+        path: /etc/rancher/k3s/agent-secret
+      register: agent_secret
+
+    - name: Generate the agent secret on first provision
+      when: not agent_secret.stat.exists
+      no_log: true
+      block:
+        - name: Generate random bytes on the server
+          ansible.builtin.command: openssl rand -hex 32
+          register: generated_secret
+          changed_when: false
+
+        - name: Persist the agent secret on the server
+          ansible.builtin.copy:
+            content: "{{ generated_secret.stdout }}\n"
+            dest: /etc/rancher/k3s/agent-secret
+            force: false
+            mode: '0600'
+
+    - name: Install and start the K3s server
+      ansible.builtin.include_tasks: k3s-install.yml
+
+    - name: Wait for the control-plane node
+      ansible.builtin.command: /usr/local/bin/k3s kubectl wait --for=condition=Ready node/{{ inventory_hostname }} --timeout=90s
+      register: control_ready
+      until: control_ready.rc == 0
+      retries: 5
+      delay: 5
+      changed_when: false
+
+    - name: Read the CA-pinned worker join token
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/k3s/server/agent-token
+      register: secure_agent_token
+      no_log: true
+
+- name: Join the worker nodes
+  hosts: workers
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    k3s_role: agent
+    k3s_service: k3s-agent
+    control_host: "{{ groups['control'] | first }}"
+    k3s_config:
+      node-ip: "{{ node_ipv4 }}"
+      server: "https://{{ hostvars[control_host].node_ipv4 }}:6443"
+      token-file: /etc/rancher/k3s/join-token
+  tasks:
+    - name: Create the K3s configuration directory
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        mode: '0700'
+
+    - name: Install the worker join token
+      ansible.builtin.copy:
+        content: "{{ hostvars[control_host].secure_agent_token.content | b64decode }}"
+        dest: /etc/rancher/k3s/join-token
+        mode: '0600'
+      register: worker_token
+      no_log: true
+
+    - name: Install and start the K3s agent
+      ansible.builtin.include_tasks: k3s-install.yml
+
+- name: Verify that the enrolled nodes are Ready
+  hosts: control
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Wait for each enrolled node to register and become Ready
+      ansible.builtin.command: /usr/local/bin/k3s kubectl wait --for=condition=Ready node/{{ item }} --timeout=90s
+      loop: "{{ groups['control'] + groups.get('workers', []) }}"
+      register: node_ready
+      until: node_ready.rc == 0
+      retries: 5
+      delay: 5
+      changed_when: false
+
+    - name: Label enrolled workers for the operator
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, label, node, "{{ item }}", node-role.kubernetes.io/worker=, --overwrite]
+      loop: "{{ groups.get('workers', []) }}"
+      register: worker_label
+      changed_when: "'not labeled' not in worker_label.stdout"
+
+    - name: Read the Kubernetes node list
+      ansible.builtin.command: /usr/local/bin/k3s kubectl get nodes -o wide
+      register: nodes
+      changed_when: false
+
+    - name: Print the Kubernetes node list
+      ansible.builtin.debug:
+        var: nodes.stdout_lines

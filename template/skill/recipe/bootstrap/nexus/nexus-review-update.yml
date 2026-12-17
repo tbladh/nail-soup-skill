@@ -1,0 +1,24 @@
+---
+- name: Update the existing reviewer without changing credentials or its hourly schedule
+  hosts: control
+  become: true
+  gather_facts: false
+  vars_files: ['{{ playbook_dir }}/../../config/gpu-inference.json']
+  tasks:
+    - assert:
+        that: groups.control | length == 1
+    - copy:
+        src: '../../apps/home-nexus/src/{{ item }}'
+        dest: '/usr/local/lib/nail-soup-review/{{ item }}'
+        mode: '0644'
+      loop: [review.py, review_prompt.txt, observability.py, service_errors.py]
+    - slurp: {src: /etc/nail-soup-review/config.json}
+      register: existing_review_config
+    - copy:
+        dest: /etc/nail-soup-review/config.json
+        mode: '0600'
+        content: "{{ (existing_review_config.content | b64decode | from_json) | combine({'reviewContextTokens':gpu_inference_context}) | to_json }}"
+    - systemd_service: {name: nail-soup-review-collect.service, state: restarted}
+    - name: Run one requested review after updating prerequisites
+      systemd_service: {name: nail-soup-review.service, state: restarted}
+      when: review_run_now | default(false) | bool

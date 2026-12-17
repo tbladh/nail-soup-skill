@@ -1,0 +1,102 @@
+---
+- name: Maintain the read-only nexus observations and explanations
+  hosts: control
+  gather_facts: false
+  become: true
+  vars:
+    nexus_dir: /var/lib/nail-soup-observer
+  tasks:
+    - name: Validate the application domain before writing service configuration
+      ansible.builtin.assert:
+        that:
+          - (apps_domain | default('apps.home.arpa')) is match('^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$')
+          - (apps_domain | default('apps.home.arpa')) | length <= 248
+    - name: Require the existing control plane
+      ansible.builtin.assert:
+        that:
+          - groups['control'] | length == 1
+          - node_ipv4 is defined
+
+    - name: Create the namespace if bootstrapping shared services
+      ansible.builtin.command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-nexus, -f, '-']
+        stdin: '{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"platform-system"}}'
+
+    - name: Build only the source files explicitly allowed for public exploration
+      ansible.builtin.command:
+        argv: [python3, '{{ playbook_dir }}/../../apps/home-nexus/tools/build-content.py']
+      delegate_to: localhost
+      become: false
+      register: nexus_content
+      changed_when: false
+
+    - name: Install scoped API reader and public source snapshots
+      ansible.builtin.command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-nexus, -f, '-']
+        stdin: "{{ lookup('ansible.builtin.template', '../../apps/home-nexus/deploy/nexus.yaml.j2') }}"
+
+    - name: Create the sanitized host status directory
+      ansible.builtin.file:
+        path: '{{ nexus_dir }}'
+        state: directory
+        mode: '0755'
+
+    - name: Install the fixed host observer
+      ansible.builtin.copy:
+        src: '{{ playbook_dir }}/../../apps/home-nexus/src/host-observer.py'
+        dest: /usr/local/lib/nail-soup-observer.py
+        mode: '0644'
+      notify: Refresh host status
+
+    - name: Define the read-only host observation job
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/nail-soup-observer.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Sanitized status for the Home Nexus
+          After=network-online.target
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/python3 /usr/local/lib/nail-soup-observer.py {{ node_ipv4 }} demo.{{ apps_domain | default("apps.home.arpa") }}
+          TimeoutStartSec=25
+          UMask=0022
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          PrivateTmp=true
+          CapabilityBoundingSet=
+          ReadWritePaths={{ nexus_dir }}
+      notify: Refresh host status
+
+    - name: Observe host status every 30 seconds
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/nail-soup-observer.timer
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Refresh the platform host observations
+          [Timer]
+          OnBootSec=15s
+          OnUnitActiveSec=30s
+          AccuracySec=1s
+          [Install]
+          WantedBy=timers.target
+      notify: Refresh host status
+
+    - name: Apply observer configuration
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable the host observer timer
+      ansible.builtin.systemd_service:
+        name: nail-soup-observer.timer
+        daemon_reload: true
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Refresh host status
+      ansible.builtin.systemd_service:
+        name: nail-soup-observer.service
+        daemon_reload: true
+        state: restarted

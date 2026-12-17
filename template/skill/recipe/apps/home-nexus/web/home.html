@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Home Nexus</title>
+  <link rel="stylesheet" href="/home.css">
+  <script src="/status.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#overview"><span class="brand-mark">h.</span><span>home<span class="brand-sub">INFRASTRUCTURE NEXUS</span></span></a>
+    <p class="nav-label">YOUR LOCAL NETWORK</p>
+    <nav aria-label="Main navigation">
+      <a href="#overview" data-nav="overview"><span>01</span> Overview</a>
+      <a href="#architecture" data-nav="architecture"><span>02</span> Architecture</a>
+      <a href="#services" data-nav="services"><span>03</span> Services</a>
+      <a href="#observability" data-nav="observability"><span>04</span> Observability</a>
+      <a href="#reliability" data-nav="reliability"><span>05</span> Reliability</a>
+      <a href="#security" data-nav="security"><span>06</span> Updates &amp; security <span id="security-count"></span></a>
+      <a href="#technologies" data-nav="technologies"><span>07</span> Technologies</a>
+      <a href="#configuration" data-nav="configuration"><span>08</span> Configuration</a>
+    </nav>
+    <div class="sidebar-note"><span class="eyebrow">PLATFORM REFERENCE</span><p>Cluster status, architecture<br>and configuration.</p><a href="https://headlamp.apps.home.arpa/" target="_blank" rel="noopener">Open Headlamp ↗</a></div>
+    <div class="sidebar-footer"><span class="dot neutral"></span> Home LAN · read only<!-- NEXUS_ALTERNATE_LINK --></div>
+  </aside>
+  <main>
+    <header class="topbar"><span id="breadcrumb">HOME / OVERVIEW</span><div class="topbar-actions"><div class="live-state"><span id="live-dot" class="dot neutral"></span><span id="freshness" role="status">Connecting to observations…</span><button id="refresh" type="button">Refresh ↻</button></div><div id="account-menu" data-access-origin="HOME_ACCESS_ORIGIN"></div></div></header>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div id="view"><section class="hero"><p class="eyebrow">CLUSTER STATUS</p><h1>Nail Soup</h1><p class="lede">Connecting to the cluster. Live observations will appear here shortly.</p></section></div>
+    <footer class="page-footer"><span>Runtime observations refresh every 15 seconds. Host checks every 30 seconds.</span><span>Read-only status and configuration. <a href="#technology/rbac">About access</a></span></footer>
+  </main>
+  <noscript><div class="notice">Enable JavaScript for live status and architecture. Services: <a href="https://headlamp.apps.home.arpa/">Headlamp</a>, <a href="https://ca.apps.home.arpa/">CA downloads</a>, <a href="https://demo.apps.home.arpa/">demo</a>.</div></noscript>
+</body>
+</html>

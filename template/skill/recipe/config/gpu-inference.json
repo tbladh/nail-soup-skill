@@ -1,0 +1,8 @@
+{
+  "gpu_inference_image": "",
+  "gpu_inference_model": "",
+  "gpu_inference_manifest_sha256": "",
+  "gpu_inference_local_manifest_sha256": "",
+  "gpu_inference_context": 8192,
+  "gpu_inference_memory_limit": "4Gi"
+}

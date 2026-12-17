@@ -1,0 +1,40 @@
+---
+- name: Install the scoped runtime profile on GPU nodes
+  hosts: control:workers
+  vars_files:
+    - '{{ playbook_dir }}/../../config/gpu-inference.json'
+  any_errors_fatal: true
+  become: true
+  gather_facts: false
+  tasks:
+    - meta: end_host
+      when: inventory_hostname != (gpu_inference_worker | mandatory)
+    - assert:
+        that: nvidia_detected | default(false) | bool
+    - copy:
+        src: '{{ playbook_dir }}/ai-container.apparmor'
+        dest: /etc/apparmor.d/home-ai-container
+        mode: '0644'
+    - command: apparmor_parser -r -W /etc/apparmor.d/home-ai-container
+      changed_when: false
+- name: Deploy a warm, preemptible GPU model server
+  hosts: control
+  become: true
+  gather_facts: false
+  vars_files:
+    - '{{ playbook_dir }}/../../config/gpu-inference.json'
+  tasks:
+    - name: Require an enrolled GPU node
+      assert:
+        that:
+          - gpu_inference_worker in groups.get("workers", []) + groups["control"]
+          - hostvars[gpu_inference_worker].nvidia_detected | default(false) | bool
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-gpu-inference, --dry-run=server, -f, '-']
+        stdin: "{{ lookup('template', 'gpu-inference.yaml.j2') }}"
+      changed_when: false
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-gpu-inference, -f, '-']
+        stdin: "{{ lookup('template', 'gpu-inference.yaml.j2') }}"
+    - command: k3s kubectl -n home-ai rollout status deployment/gpu-ollama --timeout=900s
+      changed_when: false

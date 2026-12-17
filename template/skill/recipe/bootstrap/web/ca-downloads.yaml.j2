@@ -1,0 +1,91 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trust-downloads
+  namespace: platform-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: trust-downloads
+  template:
+    metadata:
+      labels:
+        app: trust-downloads
+      annotations:
+        checksum/ca: {{ lookup('file', playbook_dir + '/../web/site-web.conf') | hash('sha256') }}
+    spec:
+      automountServiceAccountToken: false
+      serviceAccountName: default
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: 'true'
+      terminationGracePeriodSeconds: 45
+      containers:
+      - name: nginx
+        lifecycle:
+          preStop:
+            exec: {command: [sh, -c, "sleep 10"]}
+        image: nginxinc/nginx-unprivileged:1.30.0-alpine@sha256:808f7846d21a9c94cf53833e8807a00a33fd0b65cc47fb05b79efe366c2d201f
+        command:
+        - nginx
+        - -g
+        - daemon off;
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /root-ca.cer
+            port: http
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 101
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            cpu: 100m
+            memory: 64Mi
+        volumeMounts:
+        - name: downloads
+          mountPath: /usr/share/nginx/html
+          readOnly: true
+        - name: server-config
+          mountPath: /etc/nginx/conf.d
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+        livenessProbe:
+          httpGet:
+            path: /root-ca.cer
+            port: http
+          initialDelaySeconds: 10
+      volumes:
+      - name: downloads
+        configMap:
+          name: ca-downloads
+          items:
+          - key: index.html
+            path: index.html
+          - key: root-ca.crt
+            path: root-ca.crt
+          - key: root-ca.cer
+            path: root-ca.cer
+          - key: root-ca.mobileconfig
+            path: root-ca.mobileconfig
+      - name: server-config
+        configMap:
+          name: ca-downloads-config
+          items:
+          - key: default.conf
+            path: default.conf
+      - name: tmp
+        emptyDir: {}

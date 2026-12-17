@@ -1,0 +1,64 @@
+---
+- name: Inspect the installed version and enforce one-minor upgrade steps
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import re, subprocess, sys
+        current = subprocess.check_output(['/usr/local/bin/k3s','--version'],text=True).splitlines()[0].split()[2]
+        parse = lambda s: tuple(map(int,re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)\+k3s(\d+)',s).groups()))
+        old,new = parse(current),parse(sys.argv[1])
+        assert old[0]==new[0] and new>=old and new[1]-old[1] in (0,1), 'Unsupported version jump or downgrade'
+        print(current)
+      - '{{ k3s_target_version }}'
+  register: installed_release
+  changed_when: false
+
+- name: Preserve the previous executable without changing credentials or configuration
+  ansible.builtin.file:
+    path: /var/lib/nail-soup-maintenance
+    state: directory
+    mode: '0700'
+
+- ansible.builtin.copy:
+    src: /usr/local/bin/k3s
+    dest: '/var/lib/nail-soup-maintenance/k3s-{{ installed_release.stdout }}.binary'
+    remote_src: true
+    force: false
+    mode: '0700'
+
+- name: Download the exact upstream release with its verified SHA-256 pin
+  ansible.builtin.get_url:
+    url: 'https://github.com/k3s-io/k3s/releases/download/{{ k3s_target_version | urlencode }}/k3s'
+    checksum: 'sha256:{{ k3s_releases.releases[k3s_target_version].sha256 }}'
+    dest: '/var/lib/nail-soup-maintenance/k3s-{{ k3s_target_version }}.new'
+    mode: '0700'
+    timeout: 120
+
+- name: Atomically replace only the K3s executable
+  ansible.builtin.copy:
+    src: '/var/lib/nail-soup-maintenance/k3s-{{ k3s_target_version }}.new'
+    dest: /usr/local/bin/k3s
+    remote_src: true
+    mode: '0755'
+  register: upgraded_binary
+
+- name: Restart the existing service without rewriting its configuration
+  ansible.builtin.systemd_service:
+    name: '{{ upgrade_service }}'
+    state: restarted
+  when: upgraded_binary.changed
+
+- name: Verify this node's version and readiness through the control plane
+  ansible.builtin.command:
+    argv: [k3s, kubectl, get, node, '{{ inventory_hostname }}', -o, json]
+  delegate_to: '{{ groups.control[0] }}'
+  register: upgraded_node
+  until:
+    - upgraded_node.rc == 0
+    - (upgraded_node.stdout | from_json).status.nodeInfo.kubeletVersion == k3s_target_version
+    - (upgraded_node.stdout | from_json).status.conditions | selectattr('type','equalto','Ready') | selectattr('status','equalto','True') | list | length == 1
+  retries: 48
+  delay: 5
+  changed_when: false

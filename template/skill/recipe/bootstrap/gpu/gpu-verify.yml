@@ -1,0 +1,68 @@
+---
+- name: Validate the GPU host before enabling scheduling
+  hosts: "{{ gpu_hosts | default('workers') }}"
+  become: true
+  any_errors_fatal: true
+  gather_facts: false
+  tasks:
+    - assert:
+        that:
+          - inventory_hostname in groups.get('workers', []) + groups['control']
+          - nvidia_gpu_enabled | default(false) | bool
+    - command: nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
+      register: gpu
+      changed_when: false
+    - debug: var=gpu.stdout_lines
+    - command: grep -F nvidia-container-runtime /var/lib/rancher/k3s/agent/etc/containerd/config.toml
+      changed_when: false
+    - name: Label only a verified NVIDIA node
+      delegate_to: "{{ groups['control'][0] }}"
+      command:
+        argv: [k3s, kubectl, label, node, '{{ inventory_hostname }}', 'nail-soup.io/nvidia-gpu=true', --overwrite]
+    - group_by: {key: verified_gpu_nodes}
+- name: Publish the device plugin
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - assert:
+        that: groups.get('verified_gpu_nodes', []) | length > 0
+    - name: Apply the pinned device plugin
+      command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-gpu, -f, '-']
+        stdin: "{{ lookup('file', playbook_dir + '/gpu-plugin.yaml') }}"
+    - command: k3s kubectl -n kube-system rollout status daemonset/nvidia-device-plugin-daemonset --timeout=180s
+      changed_when: false
+- name: Prove CUDA on each selected node in sequence
+  hosts: verified_gpu_nodes
+  become: true
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - delegate_to: "{{ groups['control'][0] }}"
+      block:
+        - name: Remove only the previous disposable test
+          command: k3s kubectl -n kube-system delete pod nail-soup-cuda-test --ignore-not-found --wait=true
+        - name: Request one real GPU for the CUDA test
+          command:
+            argv: [k3s, kubectl, apply, -f, '-']
+            stdin: "{{ lookup('file', playbook_dir + '/gpu-cuda-test.yaml') | from_yaml
+              | combine({'spec': {'nodeSelector': {'kubernetes.io/hostname': inventory_hostname}}}, recursive=true) | to_json }}"
+        - name: Wait for CUDA completion or failure
+          command: k3s kubectl -n kube-system get pod nail-soup-cuda-test -o jsonpath={.status.phase}
+          register: cuda_phase
+          until: cuda_phase.stdout in ['Succeeded', 'Failed']
+          retries: 48
+          delay: 5
+          changed_when: false
+        - command: k3s kubectl -n kube-system logs nail-soup-cuda-test
+          register: cuda
+          changed_when: false
+        - debug: var=cuda.stdout_lines
+        - assert:
+            that:
+              - cuda_phase.stdout == 'Succeeded'
+              - "'GFLOP/s' in cuda.stdout"
+        - name: Return the GPU to the scheduler
+          command: k3s kubectl -n kube-system delete pod nail-soup-cuda-test --wait=true

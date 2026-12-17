@@ -1,0 +1,10 @@
+bin/
+obj/
+.local/
+TestResults/
+*.user
+*.db
+*.db-*
+*.sqlite*
+*.recovery.age
+*.secrets.json

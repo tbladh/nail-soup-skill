@@ -1,0 +1,110 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: home-access
+  labels: {nail-soup/telemetry: enabled}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: identity-state, namespace: home-access}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: identity-boundary, namespace: home-access}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}
+      ports: [{protocol: TCP, port: 8080}]
+  egress: []
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: 'initialize-{{ home_access_release_short }}', namespace: home-access}
+spec:
+  backoffLimit: 0
+  template:
+    metadata: {labels: {app: home-access-initialize}}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: 'true'}
+      securityContext: {runAsNonRoot: true, runAsUser: 1654, runAsGroup: 1654, fsGroup: 1654, fsGroupChangePolicy: OnRootMismatch}
+      containers:
+        - name: initialize
+          image: '{{ home_access_image }}'
+          imagePullPolicy: Never
+          args: [--operation, initialize]
+          env:
+            - {name: HomeAccess__IdentityEnabled, value: 'true'}
+            - {name: HomeAccess__VaultEnabled, value: '{{ home_access_vault_enabled | default(false) | bool | lower }}'}
+            - {name: HomeAccess__PublicOrigin, value: '{{ home_access_origin }}'}
+            - {name: HomeAccess__DataDirectory, value: /state/home-access}
+            - {name: DOTNET_EnableDiagnostics, value: '0'}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '1', memory: 512Mi}}
+          volumeMounts: [{name: state, mountPath: /state}, {name: tmp, mountPath: /tmp}]
+      volumes:
+        - {name: state, persistentVolumeClaim: {claimName: identity-state}}
+        - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: home-access, namespace: home-access}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: home-access}}
+  template:
+    metadata: {labels: {app: home-access}}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: 'true'}
+      terminationGracePeriodSeconds: 30
+      securityContext: {runAsNonRoot: true, runAsUser: 1654, runAsGroup: 1654, fsGroup: 1654, fsGroupChangePolicy: OnRootMismatch}
+      containers:
+        - name: identity
+          image: '{{ home_access_image }}'
+          imagePullPolicy: Never
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - {name: ASPNETCORE_URLS, value: 'http://0.0.0.0:8080'}
+            - {name: HomeAccess__IdentityEnabled, value: 'true'}
+            - {name: HomeAccess__VaultEnabled, value: '{{ home_access_vault_enabled | default(false) | bool | lower }}'}
+            - {name: HomeAccess__PublicOrigin, value: '{{ home_access_origin }}'}
+            - {name: HomeAccess__DataDirectory, value: /state/home-access}
+            - {name: HomeAccess__Stage, value: '{{ home_access_stage | default("Enrollment") }}'}
+            - {name: HomeAccess__TrustedProxyNetworks, value: '{{ home_access_proxy_networks }}'}
+{% if home_access_agent_subject is defined %}
+            - {name: HomeAccess__AgentSubject, value: '{{ home_access_agent_subject }}'}
+            - {name: HomeAccess__AgentExpiresAt, value: '{{ home_access_agent_expires_at }}'}
+{% endif %}
+            - {name: DOTNET_EnableDiagnostics, value: '0'}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '1', memory: 512Mi}}
+          startupProbe:
+            httpGet: {path: /health/live, port: http, httpHeaders: [{name: Host, value: '{{ home_access_host }}'}]}
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet: {path: /health/ready, port: http, httpHeaders: [{name: Host, value: '{{ home_access_host }}'}]}
+          livenessProbe:
+            httpGet: {path: /health/live, port: http, httpHeaders: [{name: Host, value: '{{ home_access_host }}'}]}
+          volumeMounts: [{name: state, mountPath: /state}, {name: tmp, mountPath: /tmp}]
+      volumes:
+        - {name: state, persistentVolumeClaim: {claimName: identity-state}}
+        - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: home-access, namespace: home-access}
+spec:
+  selector: {app: home-access}
+  ports: [{name: http, port: 80, targetPort: http}]

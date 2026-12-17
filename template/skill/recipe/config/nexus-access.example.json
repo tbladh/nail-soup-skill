@@ -1,0 +1,5 @@
+{
+  "issuer": "https://auth.apps.example.home.arpa",
+  "origin": "https://home.apps.example.home.arpa",
+  "allowedSubject": "00000000-0000-0000-0000-000000000000"
+}

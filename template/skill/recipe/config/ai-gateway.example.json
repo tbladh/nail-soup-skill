@@ -1,0 +1,6 @@
+{
+  "apps_domain": "apps.example.home.arpa",
+  "ai_backends": [],
+  "ai_backend_cidrs": [],
+  "ai_deploy_webui": false
+}

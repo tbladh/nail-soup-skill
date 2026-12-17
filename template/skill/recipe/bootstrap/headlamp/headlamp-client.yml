@@ -1,0 +1,28 @@
+---
+- name: Register the Headlamp client and preserve encrypted independent recovery
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - assert:
+        that:
+          - groups.control | length == 1
+          - headlamp_access_config is defined
+    - include_vars: {file: '{{ headlamp_access_config }}', name: headlamp_access}
+    - assert:
+        that:
+          - headlamp_access.allowedSubject is match('^[a-f0-9-]{36}$')
+          - headlamp_access.allowedSubject != '00000000-0000-0000-0000-000000000000'
+          - headlamp_access.origin is match('^https://[a-z0-9.-]+$')
+          - headlamp_access.issuer is match('^https://[a-z0-9.-]+$')
+    - copy: {src: ../home-access/home-access-backup.py, dest: /usr/local/lib/home-access-backup.py, mode: '0700'}
+    - systemd_service: {name: home-access-backup.service, state: started}
+    - copy:
+        dest: /etc/home-headlamp-sso-policy.json
+        content: '{{ headlamp_access | to_nice_json }}'
+        mode: '0600'
+    - copy: {src: headlamp-client.py, dest: /usr/local/lib/nail-soup-headlamp-client.py, mode: '0700'}
+    - command: python3 /usr/local/lib/nail-soup-headlamp-client.py /etc/home-headlamp-sso-policy.json
+      changed_when: false
+      no_log: true
+    - systemd_service: {name: home-access-backup.service, state: started}

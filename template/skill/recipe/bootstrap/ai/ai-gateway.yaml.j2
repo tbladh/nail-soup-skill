@@ -1,0 +1,291 @@
+{% set chat = namespace(ids=[]) %}
+{% for backend in ai_backends %}
+{% for model in backend.models if not model.embedding | default(false) %}
+{% set chat.ids = chat.ids + [backend.name ~ '-' ~ model.alias] %}
+{% endfor %}
+{% endfor %}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: litellm-config, namespace: home-ai}
+data:
+  config.yaml: {{ lookup('template', 'ai-gateway-config.yaml.j2') | to_json }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: postgres, namespace: home-ai}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests: {storage: 5Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: home-ai}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: 'true'}
+      securityContext: {runAsUser: 70, runAsGroup: 70, fsGroup: 70, runAsNonRoot: true, appArmorProfile: {type: Localhost, localhostProfile: home-ai-container}}
+      containers:
+        - name: postgres
+          # PostgreSQL 17.12 alpine, resolved 2026-12-08.
+          image: docker.io/library/postgres@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+          envFrom: [{secretRef: {name: postgres}}]
+          env:
+            - {name: POSTGRES_USER, value: litellm}
+            - {name: POSTGRES_DB, value: litellm}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          ports: [{containerPort: 5432}]
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            exec: {command: [pg_isready, -U, litellm, -d, litellm]}
+            periodSeconds: 10
+          livenessProbe:
+            exec: {command: [pg_isready, -U, litellm, -d, litellm]}
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: postgres}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: home-ai}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: litellm, namespace: home-ai}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: litellm}
+  template:
+    metadata:
+      labels: {app: litellm}
+      annotations:
+        checksum/config: {{ lookup('template', 'ai-gateway-config.yaml.j2') | hash('sha256') }}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: 'true'}
+      securityContext: {runAsUser: 65532, runAsGroup: 65532, runAsNonRoot: true, appArmorProfile: {type: Localhost, localhostProfile: home-ai-container}}
+      containers:
+        - name: litellm
+          # v1.112.3, signature verified against official GitHub release workflow.
+          image: ghcr.io/berriai/litellm@sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799
+          args: [--config, /etc/litellm/config.yaml, --port, '4000', --num_workers, '1']
+          envFrom: [{secretRef: {name: litellm}}]
+          env:
+            - {name: LITELLM_LOCAL_MODEL_COST_MAP, value: 'True'}
+            - {name: LITELLM_TELEMETRY, value: 'False'}
+            - {name: HF_HOME, value: /tokenizers}
+            - {name: HF_HUB_OFFLINE, value: '1'}
+            - {name: HF_HUB_DISABLE_TELEMETRY, value: '1'}
+            - {name: STORE_MODEL_IN_DB, value: 'False'}
+            - {name: NO_DOCS, value: 'True'}
+            - {name: PROXY_BASE_URL, value: 'https://llm.{{ apps_domain | default('apps.home.arpa') }}'}
+            - {name: FORWARDED_ALLOW_IPS, value: '{{ ai_proxy_source_cidr | default("127.0.0.1/32") }}'}
+          ports: [{containerPort: 4000}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {memory: 2Gi}
+          startupProbe:
+            httpGet: {path: /health/liveliness, port: 4000}
+            failureThreshold: 60
+            periodSeconds: 5
+          readinessProbe:
+            httpGet: {path: /health/readiness, port: 4000}
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health/liveliness, port: 4000}
+            periodSeconds: 30
+          volumeMounts: [{name: config, mountPath: /etc/litellm, readOnly: true}, {name: tokenizers, mountPath: /tokenizers, readOnly: true}]
+      volumes: [{name: config, configMap: {name: litellm-config}}, {name: tokenizers, hostPath: {path: /var/lib/nail-soup-tokenizers, type: Directory}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: litellm, namespace: home-ai}
+spec:
+  selector: {app: litellm}
+  ports: [{port: 4000, targetPort: 4000}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: litellm
+  namespace: home-ai
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: 'true'
+    nail-soup/display-name: LiteLLM AI gateway
+    nail-soup/description: Authenticated local model API and gateway administration. No cloud fallback.
+    nail-soup/technologies: litellm,ollama,postgres
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: llm.{{ apps_domain | default('apps.home.arpa') }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: litellm, port: {number: 4000}}
+{% if ai_deploy_webui | bool %}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: open-webui, namespace: home-ai}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests: {storage: 5Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: open-webui, namespace: home-ai}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: open-webui}
+  template:
+    metadata:
+      labels: {app: open-webui}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: 'true'}
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, runAsNonRoot: true, appArmorProfile: {type: Localhost, localhostProfile: home-ai-container}}
+      containers:
+        - name: open-webui
+          # v0.14.0-slim: no bundled inference server or downloaded embedding model.
+          image: ghcr.io/open-webui/open-webui@sha256:a1f53f3eef2c36ea9881940691eeed6a99fea48288485b78a8d3eba860814a1e
+          envFrom: [{secretRef: {name: open-webui}}]
+          env:
+            - {name: WEBUI_URL, value: 'https://chat.{{ apps_domain | default('apps.home.arpa') }}'}
+            - {name: OPENAI_API_BASE_URL, value: 'http://litellm:4000/v1'}
+            - name: OPENAI_API_CONFIGS
+              value: {{ {'0': {'enable': true, 'model_ids': chat.ids}} | to_json | to_json }}
+            - {name: ENABLE_OLLAMA_API, value: 'False'}
+            - {name: ENABLE_OPENAI_API, value: 'True'}
+            - {name: WEBUI_AUTH, value: 'True'}
+            - {name: ENABLE_SIGNUP, value: 'False'}
+            - {name: ENABLE_PERSISTENT_CONFIG, value: 'False'}
+            - {name: DEFAULT_MODELS, value: '{{ ai_default_model | default(chat.ids | first | default("")) }}'}
+{% if ai_system_model is defined %}
+            - {name: SYSTEM_MODEL, value: '{{ ai_system_model }}'}
+            - {name: SYSTEM_MODEL_EXTERNAL, value: '{{ ai_system_model }}'}
+            - {name: SYSTEM_MODEL_PARAMS, value: '{"max_tokens":256,"temperature":0.3}'}
+{% endif %}
+            - {name: ENABLE_DIRECT_CONNECTIONS, value: 'False'}
+            - {name: ENABLE_CODE_EXECUTION, value: 'False'}
+            - {name: ENABLE_CODE_INTERPRETER, value: 'False'}
+            - {name: ENABLE_COMMUNITY_SHARING, value: 'False'}
+            - {name: ENABLE_AUTOMATION_WEBHOOKS, value: 'False'}
+            - {name: OFFLINE_MODE, value: 'True'}
+            - {name: HF_HUB_OFFLINE, value: '1'}
+{% if ai_embedding_model is defined %}
+            - {name: RAG_EMBEDDING_ENGINE, value: 'openai'}
+            - {name: RAG_EMBEDDING_MODEL, value: '{{ ai_embedding_model }}'}
+            - {name: RAG_OPENAI_API_BASE_URL, value: 'http://litellm:4000/v1'}
+            - name: RAG_OPENAI_API_KEY
+              valueFrom: {secretKeyRef: {name: open-webui, key: OPENAI_API_KEY}}
+{% endif %}
+            - {name: HOME, value: /tmp}
+            - {name: CORS_ALLOW_ORIGIN, value: 'https://chat.{{ apps_domain | default('apps.home.arpa') }}'}
+          ports: [{containerPort: 8080}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {memory: 2Gi}
+          startupProbe:
+            httpGet: {path: /health, port: 8080}
+            failureThreshold: 60
+            periodSeconds: 5
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            periodSeconds: 30
+          volumeMounts: [{name: data, mountPath: /app/backend/data}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: open-webui}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: open-webui, namespace: home-ai}
+spec:
+  selector: {app: open-webui}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: open-webui
+  namespace: home-ai
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: 'true'
+    nail-soup/display-name: AI chat
+    nail-soup/description: Open WebUI browser chat through the local LiteLLM gateway. Sign-in required.
+    nail-soup/technologies: openwebui,litellm
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: chat.{{ apps_domain | default('apps.home.arpa') }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: open-webui, port: {number: 8080}}
+{% endif %}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: ai-egress, namespace: home-ai}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to: [{podSelector: {}}]
+      ports: [{protocol: TCP, port: 5432}, {protocol: TCP, port: 4000}, {protocol: TCP, port: 11434}]
+    - to:
+{% for cidr in ai_backend_cidrs %}
+        - ipBlock: {cidr: '{{ cidr }}'}
+{% endfor %}
+      ports: [{protocol: TCP, port: 11434}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: postgres-ingress, namespace: home-ai}
+spec:
+  podSelector:
+    matchLabels: {app: postgres}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: litellm}}}]
+      ports: [{protocol: TCP, port: 5432}]

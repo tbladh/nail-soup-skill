@@ -1,0 +1,61 @@
+- hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - command: k3s kubectl -n home-ai get pods -l app=gpu-ollama -o json
+      changed_when: false
+      register: before
+    - assert:
+        that:
+          - (before.stdout | from_json)['items'] | length == 1
+          - (before.stdout | from_json)['items'][0].spec.priority == -1000
+          - (before.stdout | from_json)['items'][0].status.conditions | selectattr('type','equalto','Ready') | map(attribute='status') | first == 'True'
+    - name: Request the same exclusive GPU with ordinary priority zero
+      command:
+        argv: [k3s, kubectl, apply, -f, '-']
+        stdin: |
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: quick-preemption-proof
+            namespace: kube-system
+          spec:
+            automountServiceAccountToken: false
+            restartPolicy: Never
+            activeDeadlineSeconds: 120
+            runtimeClassName: nvidia
+            nodeSelector:
+              nail-soup.io/nvidia-gpu: 'true'
+              kubernetes.io/hostname: "{{ (before.stdout | from_json)['items'][0].spec.nodeName }}"
+            containers:
+              - name: cuda
+                image: nvcr.io/nvidia/k8s/cuda-sample@sha256:59261e419d6d48a772aad5bb213f9f1588fcdb042b115ceb7166c89a51f03363
+                command: [bash, -ec]
+                args: ['/cuda-samples/sample -gpu -benchmark -numbodies=16384; sleep 8']
+                resources:
+                  limits:
+                    nvidia.com/gpu: 1
+                env:
+                  - {name: NVIDIA_DRIVER_CAPABILITIES, value: 'compute,utility'}
+    - command: k3s kubectl -n kube-system wait --for=jsonpath='{.status.phase}'=Succeeded pod/quick-preemption-proof --timeout=150s
+      changed_when: false
+    - command: k3s kubectl -n kube-system logs quick-preemption-proof
+      register: cuda
+      changed_when: false
+    - assert:
+        that: "'GFLOP/s' in cuda.stdout"
+    - command: k3s kubectl -n kube-system delete pod quick-preemption-proof --wait=true
+    - command: k3s kubectl -n home-ai rollout status deployment/gpu-ollama --timeout=180s
+      changed_when: false
+    - command: k3s kubectl -n home-ai get pods -l app=gpu-ollama -o json
+      changed_when: false
+      register: after
+    - assert:
+        that: (before.stdout | from_json)['items'][0].metadata.uid != (after.stdout | from_json)['items'][0].metadata.uid
+        success_msg: Ordinary-priority CUDA work evicted the quick responder; the responder automatically returned Ready afterward.
+    - command: k3s kubectl -n home-ai exec deployment/gpu-ollama -- ollama ps
+      changed_when: false
+      register: residency
+    - debug: var=residency.stdout_lines
+    - assert:
+        that: "'qwen3.5:4b-q4_K_M' in residency.stdout and 'Forever' in residency.stdout"

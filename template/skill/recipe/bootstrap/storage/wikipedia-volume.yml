@@ -1,0 +1,80 @@
+---
+- name: Allocate isolated replaceable Wikipedia storage on the existing USB disk
+  hosts: control
+  gather_facts: false
+  become: true
+  vars:
+    wikipedia_mount: /srv/nail-soup-backup
+    wikipedia_data: '{{ wikipedia_mount }}/wikipedia-data'
+    wikipedia_quota_project: '12871'
+  tasks:
+    - name: Verify the existing mounted filesystem and quota support
+      ansible.builtin.command:
+        argv: [findmnt, -rn, -o, 'UUID,FSTYPE,OPTIONS', --mountpoint, '{{ wikipedia_mount }}']
+      register: disk
+      changed_when: false
+      failed_when: disk.rc != 0 or not disk.stdout.startswith(backup_filesystem_uuid ~ ' ext4 ') or 'prjquota' not in disk.stdout
+
+    - name: Inspect existing volume definitions
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, get, pv, -o, json]
+      register: volumes
+      changed_when: false
+
+    - name: Reject overlapping local volume ownership
+      ansible.builtin.assert:
+        that:
+          - item.metadata.name == 'wikipedia-data' or not (wikipedia_data == item.spec.local.path or wikipedia_data.startswith(item.spec.local.path + '/') or item.spec.local.path.startswith(wikipedia_data + '/'))
+      loop: "{{ (volumes.stdout | from_json)['items'] }}"
+      loop_control:
+        label: '{{ item.metadata.name }}'
+      when: item.spec.local is defined
+
+    - name: Inspect dedicated path without following a symlink
+      ansible.builtin.stat:
+        path: '{{ wikipedia_data }}'
+        follow: false
+      register: directory
+      failed_when: directory.stat.exists and not directory.stat.isdir
+
+    - name: Create isolated dataset directory
+      ansible.builtin.file:
+        path: '{{ wikipedia_data }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Set inherited project identity
+      ansible.builtin.command:
+        argv: [chattr, -p, '{{ wikipedia_quota_project }}', '+P', '{{ wikipedia_data }}']
+
+    - name: Cap the isolated dataset without changing other allocations
+      ansible.builtin.command:
+        argv: [setquota, -P, '{{ wikipedia_quota_project }}', '0', '524288000', '0', '10000', '{{ wikipedia_mount }}']
+
+    - name: Register dedicated retained node-local volume
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, apply, --server-side, --field-manager=nail-soup-wikipedia-storage, -f, '-']
+        stdin: |
+          apiVersion: v1
+          kind: PersistentVolume
+          metadata:
+            name: wikipedia-data
+            annotations:
+              nail-soup/owner: bootstrap/storage/wikipedia-volume.yml
+              nail-soup/backup-policy: replaceable-no-backup
+          spec:
+            capacity: {storage: 500Gi}
+            volumeMode: Filesystem
+            accessModes: [ReadWriteOnce]
+            persistentVolumeReclaimPolicy: Retain
+            storageClassName: home-usb-local
+            local: {path: {{ wikipedia_data }}}
+            nodeAffinity:
+              required:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: kubernetes.io/hostname
+                        operator: In
+                        values: [{{ inventory_hostname }}]

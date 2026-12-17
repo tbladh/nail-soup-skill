@@ -1,0 +1,37 @@
+---
+- name: Reconcile application scrape targets without redeploying shared services
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Resolve current platform service addresses
+      ansible.builtin.command:
+        argv: [k3s, kubectl, -n, home-observability, get, services, -o, json]
+      register: obs_services
+      changed_when: false
+    - name: Build canonical service-address input
+      ansible.builtin.set_fact:
+        observability_services: "{{ dict((obs_services.stdout | from_json)['items'] | map(attribute='metadata.name') | zip((obs_services.stdout | from_json)['items'] | map(attribute='spec.clusterIP'))) }}"
+    - name: Read registered application targets
+      ansible.builtin.include_vars:
+        file: ../../config/observability-targets.json
+        name: observability_targets
+    - name: Resolve existing application metric Services
+      ansible.builtin.command:
+        argv: [k3s, kubectl, -n, '{{ item.namespace }}', get, service, '{{ item.service }}', -o, json]
+      loop: '{{ observability_targets.metrics }}'
+      register: app_metric_services
+      changed_when: false
+    - name: Validate and replace the canonical collector configuration
+      ansible.builtin.template:
+        src: alloy.config.j2
+        dest: /etc/nail-soup-alloy/config.alloy
+        mode: '0600'
+        backup: true
+        validate: /usr/bin/alloy validate --stability.level=experimental %s
+      notify: Restart existing collector
+  handlers:
+    - name: Restart existing collector
+      ansible.builtin.systemd_service:
+        name: nail-soup-alloy
+        state: restarted

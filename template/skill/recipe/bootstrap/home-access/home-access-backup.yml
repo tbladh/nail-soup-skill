@@ -1,0 +1,60 @@
+---
+- name: Install private identity backup and isolated restore checks
+  hosts: control
+  gather_facts: false
+  become: true
+  tasks:
+    - assert:
+        that:
+          - groups.control | length == 1
+          - home_access_image is match('^docker.io/library/home-access@sha256:[a-f0-9]{64}$')
+          - home_access_origin is match('^https://[^/]+$')
+    - command: findmnt -rn -o UUID --mountpoint /srv/nail-soup-backup
+      register: backup_mount
+      changed_when: false
+      failed_when: backup_mount.stdout != backup_filesystem_uuid
+    - copy:
+        src: home-access-backup.py
+        dest: /usr/local/lib/home-access-backup.py
+        owner: root
+        group: root
+        mode: '0700'
+    - copy:
+        dest: /etc/home-access-backup.json
+        mode: '0600'
+        content: "{{ {'image': home_access_image, 'origin': home_access_origin} | to_nice_json }}\n"
+    - copy:
+        dest: /etc/systemd/system/home-access-backup.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Encrypted Home Access snapshot and isolated restore verification
+          After=k3s.service
+          RequiresMountsFor=/srv/nail-soup-backup
+          [Service]
+          Type=oneshot
+          UMask=0077
+          ExecStart=/usr/bin/python3 /usr/local/lib/home-access-backup.py
+          ExecStopPost=/usr/bin/python3 /usr/local/lib/home-access-backup.py resume
+          TimeoutStartSec=1800
+          TimeoutStopSec=300
+    - copy:
+        dest: /etc/systemd/system/home-access-backup.timer
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Hourly Home Access encrypted backup
+          [Timer]
+          OnCalendar=hourly
+          RandomizedDelaySec=300
+          Persistent=true
+          [Install]
+          WantedBy=timers.target
+    - systemd:
+        daemon_reload: true
+        name: home-access-backup.service
+        state: started
+    - systemd:
+        name: home-access-backup.timer
+        enabled: true
+        state: started

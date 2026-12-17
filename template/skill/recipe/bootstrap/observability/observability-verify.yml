@@ -1,0 +1,22 @@
+---
+- name: Verify actual private telemetry and reviewer output
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - file: {path: /var/lib/nail-soup-review, state: directory, mode: '0700'}
+    - copy: {src: observability-verify.py, dest: /usr/local/lib/nail-soup-observability-verify.py, mode: '0700'}
+    - include_vars:
+        file: ../../config/observability-targets.json
+        name: observability_targets
+    - command:
+        argv: >-
+          {{ ['python3','-B','/usr/local/lib/nail-soup-observability-verify.py',
+              '--expected-metrics', observability_targets.metrics | to_json]
+             + (['--synthetic-trace', synthetic_trace_id] if synthetic_trace_id is defined else []) }}
+      changed_when: false
+      register: obs_acceptance
+      retries: 4
+      delay: 20
+      until: obs_acceptance.rc == 0
+    - debug: {var: obs_acceptance.stdout}

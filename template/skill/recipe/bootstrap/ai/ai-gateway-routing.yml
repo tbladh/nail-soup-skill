@@ -1,0 +1,24 @@
+---
+- name: Reconcile gateway routing and tokenizers without touching credentials or databases
+  hosts: control
+  become: true
+  gather_facts: false
+  vars: {ai_deploy_webui: false}
+  tasks:
+    - name: Load the selected gateway configuration
+      ansible.builtin.include_vars:
+        file: "{{ ai_gateway_config | default(playbook_dir + '/../../config/ai-gateway.json') }}"
+    - assert:
+        that: groups.control | length == 1
+    - import_tasks: ai-tokenizers.tasks.yml
+    - set_fact:
+        routing_objects: "{{ lookup('template','ai-gateway.yaml.j2') | from_yaml_all | selectattr('metadata.name','in',['litellm','litellm-config']) | selectattr('kind','in',['Deployment','ConfigMap']) | list }}"
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-ai, --dry-run=server, -f, '-']
+        stdin: "{{ {'apiVersion':'v1','kind':'List','items':routing_objects} | to_json }}"
+      changed_when: false
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-ai, -f, '-']
+        stdin: "{{ {'apiVersion':'v1','kind':'List','items':routing_objects} | to_json }}"
+    - command: k3s kubectl -n home-ai rollout status deployment/litellm --timeout=240s
+      changed_when: false

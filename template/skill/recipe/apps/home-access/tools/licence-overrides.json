@@ -1,0 +1,8 @@
+{
+  "xunit.abstractions/2.0.3": {
+    "licenceKind": "expression",
+    "licence": "Apache-2.0",
+    "source": "https://github.com/xunit/xunit/blob/main/LICENSE",
+    "reason": "Legacy nuspec supplies the xUnit licence URL rather than an SPDX element. Development dependency only."
+  }
+}

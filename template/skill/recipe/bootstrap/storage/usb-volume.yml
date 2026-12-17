@@ -1,0 +1,96 @@
+---
+- name: Expose a capped local volume on the attached backup drive
+  hosts: control
+  gather_facts: false
+  become: true
+  vars:
+    backup_mount: /srv/nail-soup-backup
+    volume_path: "{{ backup_mount }}/cluster-data"
+    quota_project: '12870'
+    quota_blocks: '6442450944'
+    quota_inodes: '8000000'
+  tasks:
+    - name: Confirm the intended drive is mounted
+      ansible.builtin.command:
+        argv: [findmnt, -rn, -o, "UUID,FSTYPE,OPTIONS", --mountpoint, "{{ backup_mount }}"]
+      register: current_mount
+      changed_when: false
+      failed_when: current_mount.rc != 0 or not current_mount.stdout.startswith(backup_filesystem_uuid ~ ' ext4 ')
+
+    - name: Install project quota tools
+      ansible.builtin.apt:
+        name: quota
+        state: present
+
+    - name: Enable project quotas on the backup filesystem
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          device="/dev/disk/by-uuid/$expected_uuid"
+          [[ "$(findmnt -rn -o UUID --mountpoint "$mountpoint")" == "$expected_uuid" ]]
+          [[ "$(systemctl show -p ActiveState --value nail-soup-backup.service)" == inactive ]]
+          trap 'mountpoint -q "$mountpoint" || mount "$mountpoint"' EXIT
+          umount "$mountpoint"
+          if ! tune2fs -l "$device" | grep '^Project quota inode:' >/dev/null; then
+              tune2fs -O project,quota -Q prjquota "$device"
+          fi
+          mount -o prjquota "$mountpoint"
+        executable: /bin/bash
+      environment:
+        expected_uuid: "{{ backup_filesystem_uuid }}"
+        mountpoint: "{{ backup_mount }}"
+      when: "'prjquota' not in current_mount.stdout"
+
+    - name: Persist the project quota mount option
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '^[^#\s]+\s+{{ backup_mount | regex_escape }}\s+'
+        line: "UUID={{ backup_filesystem_uuid }} {{ backup_mount }} ext4 defaults,nofail,nodev,nosuid,noexec,x-systemd.device-timeout=5s,prjquota 0 2"
+      register: backup_fstab
+
+    - name: Reload systemd mounts from the updated fstab
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: backup_fstab.changed
+
+    - name: Verify the project quota mount is effective
+      ansible.builtin.command:
+        argv: [findmnt, -rn, -o, "UUID,OPTIONS", --mountpoint, "{{ backup_mount }}"]
+      register: quota_mount
+      changed_when: false
+      failed_when: quota_mount.rc != 0 or not quota_mount.stdout.startswith(backup_filesystem_uuid ~ ' ') or 'prjquota' not in quota_mount.stdout
+
+    - name: Check the volume path before changing it
+      ansible.builtin.stat:
+        path: "{{ volume_path }}"
+        follow: false
+      register: volume_directory
+      failed_when: volume_directory.stat.exists and not volume_directory.stat.isdir
+
+    - name: Create the volume directory inside the mounted drive
+      ansible.builtin.file:
+        path: "{{ volume_path }}"
+        state: directory
+        owner: root
+        mode: '0770'
+      when: not volume_directory.stat.exists
+
+    - name: Check for the volume quota project and inheritance
+      ansible.builtin.command:
+        argv: [lsattr, -d, -p, "{{ volume_path }}"]
+      register: quota_directory
+      changed_when: false
+
+    - name: Assign the volume quota project and inherit it for new files
+      ansible.builtin.command:
+        argv: [chattr, -p, "{{ quota_project }}", +P, "{{ volume_path }}"]
+      when: quota_directory.stdout.split()[0] != quota_project or 'P' not in quota_directory.stdout.split()[1]
+
+    - name: Set the volume hard limits for bytes and inode count
+      ansible.builtin.command:
+        argv: [setquota, -P, "{{ quota_project }}", '0', "{{ quota_blocks }}", '0', "{{ quota_inodes }}", "{{ backup_mount }}"]
+
+    - name: Register the storage class and local persistent volume
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, apply, --server-side, --field-manager=nail-soup-usb-volume, -f, '-']
+        stdin: "{{ lookup('ansible.builtin.template', 'usb-volume.yaml.j2') }}"

@@ -1,0 +1,57 @@
+---
+- name: Observe local security update evidence without installing packages
+  hosts: control:workers:dns_secondary
+  become: true
+  gather_facts: false
+  tasks:
+    - file: {path: /var/lib/nail-soup-observer, state: directory, mode: '0755'}
+    - copy:
+        src: ../../apps/home-nexus/src/go_buildinfo.py
+        dest: /usr/local/lib/go_buildinfo.py
+        mode: '0644'
+    - copy:
+        src: ../../apps/home-nexus/src/security-host.py
+        dest: /usr/local/lib/nail-soup-security.py
+        mode: '0644'
+    - copy:
+        dest: /etc/systemd/system/nail-soup-security.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Read-only APT security evidence for the home nexus
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/python3 /usr/local/lib/nail-soup-security.py
+          TimeoutStartSec=90
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          PrivateTmp=true
+          CapabilityBoundingSet=
+          ReadWritePaths=/var/lib/nail-soup-observer
+    - copy:
+        dest: /etc/systemd/system/nail-soup-security.timer
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Refresh local security evidence hourly
+          [Timer]
+          OnBootSec=45s
+          OnUnitActiveSec=1h
+          RandomizedDelaySec=5m
+          [Install]
+          WantedBy=timers.target
+    - systemd_service: {name: nail-soup-security.service, daemon_reload: true, state: restarted}
+    - systemd_service: {name: nail-soup-security.timer, enabled: true, state: started}
+
+- name: Relay sanitized reports with namespaced access only
+  tags: [security_relay]
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-nexus-security, -f, '-']
+        stdin: "{{ lookup('template', '../../apps/home-nexus/deploy/nexus-security.yaml.j2') }}"
+    - command: k3s kubectl -n platform-system rollout status daemonset/nexus-security-relay --timeout=180s
+      changed_when: false

@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "origin": "https://grafana.apps.example.home.arpa",
+  "issuer": "https://auth.apps.example.home.arpa",
+  "clientId": "grafana",
+  "issuerAddresses": ["192.0.2.10"],
+  "frameOrigins": ["https://home.apps.example.home.arpa"],
+  "users": [{"subject": "00000000-0000-0000-0000-000000000000", "role": "Editor"}]
+}

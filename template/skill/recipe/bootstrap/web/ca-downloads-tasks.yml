@@ -1,0 +1,22 @@
+---
+- name: Publish only the certificate-download nginx configuration
+  ansible.builtin.command:
+    argv: [k3s, kubectl, apply, --server-side, --field-manager=platform-system-trust, -f, '-']
+    stdin: '{{ config | to_json }}'
+  vars:
+    config:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: ca-downloads-config, namespace: platform-system}
+      data:
+        default.conf: "{{ lookup('file', 'site-web.conf') }}"
+
+- name: Apply only the CA deployment from the shared integration template
+  ansible.builtin.command:
+    argv: [k3s, kubectl, apply, --server-side, --field-manager=platform-system-trust, -f, '-']
+    stdin: "{{ lookup('template', 'ca-downloads.yaml.j2') }}"
+
+- name: Verify the certificate-only rollout
+  ansible.builtin.command:
+    argv: [k3s, kubectl, -n, platform-system, rollout, status, deployment/trust-downloads, --timeout=180s]
+  changed_when: false

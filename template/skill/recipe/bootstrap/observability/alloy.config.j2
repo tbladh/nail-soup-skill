@@ -1,0 +1,90 @@
+logging {
+  level = "warn"
+}
+loki.relabel "journal" {
+  forward_to = []
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label = "unit"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label = "level"
+  }
+}
+loki.source.journal "system" {
+  path = "/var/log/journal"
+  max_age = "24h"
+  labels = { job = "systemd", node = "{{ inventory_hostname }}" }
+  relabel_rules = loki.relabel.journal.rules
+  forward_to = [loki.process.redact.receiver]
+}
+local.file_match "containers" {
+  path_targets = [{ __path__ = "/var/log/pods/*/*/*.log", job = "containers", node = "{{ inventory_hostname }}" }]
+  sync_period = "30s"
+}
+loki.source.file "containers" {
+  targets = local.file_match.containers.targets
+  forward_to = [loki.process.redact.receiver]
+}
+local.file_match "audit" {
+  path_targets = [{ __path__ = "/var/log/nail-soup/audit.log", job = "access-audit", node = "{{ inventory_hostname }}" }]
+}
+loki.source.file "audit" {
+  targets = local.file_match.audit.targets
+  forward_to = [loki.process.redact.receiver]
+}
+loki.process "redact" {
+  stage.replace {
+    expression = "(?i)(?:bearer[ \\t]+|(?:password|token|api[_-]?key|secret)[ \\t]*[=:][ \\t]*)([^ \\t,;\\\"]+)"
+    replace = "[REDACTED]"
+  }
+  forward_to = [loki.write.local.receiver]
+}
+loki.write "local" {
+  endpoint {
+    url = "http://{{ hostvars[groups['control'][0]].node_ipv4 }}:13100/loki/api/v1/push"
+  }
+  wal {
+    enabled = true
+    max_segment_age = "1h"
+  }
+}
+prometheus.exporter.unix "node" {
+  disable_collectors = ["wifi", "powersupplyclass", "hwmon", "mdadm"]
+}
+prometheus.scrape "node" {
+  targets = prometheus.exporter.unix.node.targets
+  scrape_interval = "60s"
+  forward_to = [prometheus.remote_write.local.receiver]
+}
+prometheus.scrape "alloy" {
+  targets = [{ __address__ = "127.0.0.1:12345", job = "alloy" }]
+  scrape_interval = "60s"
+  forward_to = [prometheus.remote_write.local.receiver]
+}
+{% if inventory_hostname in groups['control'] %}
+prometheus.scrape "platform" {
+  targets = [
+{% for service,port in [('loki',3100),('mimir',9009),('tempo',3200),('grafana',3000)] %}
+    { __address__ = "{{ observability_services[service] }}:{{ port }}", job = "{{ service }}" },
+{% endfor %}
+  ]
+  scrape_interval = "60s"
+  forward_to = [prometheus.remote_write.local.receiver]
+}
+{% for result in app_metric_services.results %}
+prometheus.scrape "application_{{ loop.index }}" {
+  targets = [{ __address__ = "{{ (result.stdout | from_json).spec.clusterIP }}:{{ result.item.port }}", job = "{{ result.item.service }}", namespace = "{{ result.item.namespace }}" }]
+  metrics_path = "{{ result.item.path | default('/metrics') }}"
+  scrape_interval = "60s"
+  forward_to = [prometheus.remote_write.local.receiver]
+}
+{% endfor %}
+{% endif %}
+prometheus.remote_write "local" {
+  external_labels = { cluster = {{ telemetry_cluster | default('home') | to_json }}, node = "{{ inventory_hostname }}" }
+  endpoint {
+    url = "http://{{ hostvars[groups['control'][0]].node_ipv4 }}:13100/api/v1/push"
+  }
+}

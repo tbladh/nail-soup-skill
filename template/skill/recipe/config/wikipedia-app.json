@@ -1,0 +1,7 @@
+{
+  "enabled": false,
+  "application_repository": null,
+  "endpoint": null,
+  "namespace": null,
+  "dataset_backup_policy": "operator-selected"
+}

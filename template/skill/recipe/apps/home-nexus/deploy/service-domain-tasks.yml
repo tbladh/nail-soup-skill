@@ -1,0 +1,30 @@
+- name: Resolve service discovery domains from the selected site before mutation
+  command:
+    argv: "{{ ['python3', playbook_dir + '/../../apps/home-nexus/src/service_domains.py', nexus_access.origin] + (['--domains', nexus_access.serviceDomains | to_json] if nexus_access.serviceDomains is defined else []) }}"
+  delegate_to: localhost
+  become: false
+  register: nexus_domains
+  changed_when: false
+- set_fact:
+    nexus_service_domains: '{{ nexus_domains.stdout | from_json }}'
+
+- set_fact:
+    nexus_apps_domain: "{{ (nexus_access.origin | urlsplit('hostname')).split('.', 1)[1] }}"
+
+- name: Validate the optional Nexus alternate link before rendering
+  assert:
+    that:
+      - nexus_alternate_origin is string
+      - nexus_alternate_origin | length <= 261
+      - nexus_alternate_origin is match('^https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
+    fail_msg: Supply an HTTPS DNS origin without a path or omit nexus_alternate_origin.
+  when: nexus_alternate_origin is defined
+- name: Validate the Grafana dashboard and approved frame origin
+  assert:
+    that:
+      - nexus_dashboard_uid | default('nail-soup') is match('^[a-zA-Z0-9_-]{1,40}$')
+      - nexus_grafana_origin | default('https://grafana.' ~ nexus_apps_domain) is match('^https://[a-z0-9]+([.-][a-z0-9]+)+$')
+      - nexus_review_enabled | default(true) is boolean
+      - nexus_lan_dns_enabled | default(true) is boolean
+- set_fact:
+    nexus_frame_origin: "{{ nexus_grafana_origin | default('https://grafana.' ~ nexus_apps_domain) }}"

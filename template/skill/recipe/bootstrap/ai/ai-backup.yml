@@ -1,0 +1,51 @@
+---
+- name: Include consistent AI application state in encrypted backups
+  hosts: control
+  become: true
+  gather_facts: false
+  tasks:
+    - stat: {path: /etc/nail-soup-backup/restic-password}
+      register: backup_config
+    - assert:
+        that: backup_config.stat.exists
+    - copy:
+        src: '{{ playbook_dir }}/ai-snapshot.py'
+        dest: /usr/local/sbin/home-ai-snapshot
+        mode: '0700'
+    - name: Validate snapshots before enabling the nightly timer
+      command: python3 /usr/local/sbin/home-ai-snapshot
+    - copy:
+        dest: /etc/systemd/system/home-ai-snapshot.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Consistent AI database snapshots before encrypted backups
+          [Service]
+          Type=oneshot
+          UMask=0077
+          TimeoutStartSec=5min
+          ExecStart=/usr/bin/python3 /usr/local/sbin/home-ai-snapshot
+    - copy:
+        dest: /etc/systemd/system/home-ai-snapshot.timer
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Snapshot AI state ten minutes before the core backup
+          [Timer]
+          OnCalendar=*-*-* 02:50:00 UTC
+          Persistent=true
+          [Install]
+          WantedBy=timers.target
+    - name: Keep application snapshot failure independent of core cluster backups
+      file:
+        path: /etc/systemd/system/nail-soup-backup.service.d/ai-snapshot.conf
+        state: absent
+    - systemd_service: {daemon_reload: true}
+    - systemd_service:
+        name: home-ai-snapshot.timer
+        state: started
+        enabled: true
+    - name: Verify the new state reaches encrypted storage
+      systemd_service:
+        name: nail-soup-backup.service
+        state: started

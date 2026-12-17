@@ -1,0 +1,189 @@
+---
+- name: Set up the attached drive for nightly K3s backups
+  hosts: control
+  gather_facts: false
+  become: true
+  vars:
+    backup_mount: /srv/nail-soup-backup
+    backup_config: /etc/nail-soup-backup
+    backup_restic:
+      RESTIC_REPOSITORY: "{{ backup_mount }}/restic"
+      RESTIC_PASSWORD_FILE: "{{ backup_config }}/restic-password"
+  tasks:
+    - name: Require an explicitly configured backup filesystem
+      ansible.builtin.assert:
+        that:
+          - backup_filesystem_uuid is match('^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$')
+        fail_msg: Supply the ext4 backup filesystem UUID in the local control-plane inventory.
+
+    - name: Confirm the backup disk exists and has the expected filesystem
+      ansible.builtin.command:
+        argv: [blkid, -s, TYPE, -o, value, "/dev/disk/by-uuid/{{ backup_filesystem_uuid }}"]
+      register: backup_filesystem
+      changed_when: false
+      failed_when: backup_filesystem.rc != 0 or backup_filesystem.stdout != 'ext4'
+
+    - name: Check whether the filesystem also hosts Kubernetes storage
+      ansible.builtin.command:
+        argv: [tune2fs, -l, "/dev/disk/by-uuid/{{ backup_filesystem_uuid }}"]
+      register: backup_superblock
+      changed_when: false
+
+    - name: Check that the selected filesystem is separate from the system volume
+      ansible.builtin.command:
+        argv: [findmnt, -rn, -o, UUID, --mountpoint, /]
+      register: system_filesystem
+      changed_when: false
+      failed_when: system_filesystem.rc != 0 or system_filesystem.stdout == backup_filesystem_uuid
+
+    - name: Install backup tools
+      ansible.builtin.apt:
+        name: [restic, sqlite3]
+        state: present
+
+    - name: Create the backup mountpoint and configuration directory
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+      loop: ["{{ backup_mount }}", "{{ backup_config }}"]
+
+    - name: Mount the selected filesystem by UUID
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '^[^#\s]+\s+{{ backup_mount | regex_escape }}\s+'
+        line: >-
+          UUID={{ backup_filesystem_uuid }} {{ backup_mount }} ext4
+          defaults,nofail,nodev,nosuid,noexec,x-systemd.device-timeout=5s{{ ',prjquota'
+          if backup_superblock.stdout is search('(?m)^Project quota inode:') else '' }} 0 2
+
+    - name: Read current attachment of the mountpoint
+      ansible.builtin.command:
+        argv: [findmnt, -rn, -o, UUID, --mountpoint, "{{ backup_mount }}"]
+      register: backup_attachment
+      changed_when: false
+      failed_when: backup_attachment.rc not in [0, 1] or (backup_attachment.rc == 0 and backup_attachment.stdout != backup_filesystem_uuid)
+
+    - name: Attach the backup filesystem
+      ansible.builtin.command:
+        argv: [mount, "{{ backup_mount }}"]
+      when: backup_attachment.rc == 1
+
+    - name: Confirm the configured backup volume is mounted before writing
+      ansible.builtin.command:
+        argv: [findmnt, -rn, -o, UUID, --mountpoint, "{{ backup_mount }}"]
+      register: ready_mount
+      changed_when: false
+      failed_when: ready_mount.rc != 0 or ready_mount.stdout != backup_filesystem_uuid
+
+    - name: Restrict the mounted volume to its backup account
+      ansible.builtin.file:
+        path: "{{ backup_mount }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Record the required filesystem for each backup run
+      ansible.builtin.copy:
+        dest: "{{ backup_config }}/uuid"
+        mode: '0600'
+        content: "{{ backup_filesystem_uuid }}\n"
+
+    - name: Read the backup repository password from the controller credential store
+      ansible.builtin.command:
+        argv: [python3, "{{ playbook_dir }}/../controller/controller_secrets.py", read, backup]
+      delegate_to: localhost
+      become: false
+      register: backup_password
+      changed_when: false
+      no_log: true
+
+    - name: Set the root-only repository password
+      ansible.builtin.copy:
+        dest: "{{ backup_config }}/restic-password"
+        mode: '0600'
+        force: false
+        content: "{{ backup_password.stdout }}\n"
+      no_log: true
+
+    - name: Read back the configured repository password
+      ansible.builtin.slurp:
+        src: "{{ backup_config }}/restic-password"
+      register: backup_password_on_host
+      no_log: true
+
+    - name: Require the controller and host to use the same password
+      ansible.builtin.assert:
+        that:
+          - (backup_password_on_host.content | b64decode | trim) == backup_password.stdout
+      no_log: true
+
+    - name: Check if the encrypted repository has already been initialized
+      ansible.builtin.stat:
+        path: "{{ backup_mount }}/restic/config"
+      register: restic_config
+
+    - name: Initialize the encrypted backup repository
+      ansible.builtin.command: restic init
+      environment: "{{ backup_restic }}"
+      when: not restic_config.stat.exists
+
+    - name: Verify the password opens the repository
+      ansible.builtin.command: restic cat config
+      environment: "{{ backup_restic }}"
+      changed_when: false
+      no_log: true
+
+    - name: Install the backup runner
+      ansible.builtin.copy:
+        src: backup-k3s.sh
+        dest: /usr/local/sbin/nail-soup-backup
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Define the backup service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/nail-soup-backup.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Back up K3s to the home backup drive
+
+          [Service]
+          Type=oneshot
+          UMask=0077
+          RuntimeDirectory=nail-soup-backup
+          RuntimeDirectoryMode=0700
+          TimeoutStartSec=20min
+          ExecStart=/usr/local/sbin/nail-soup-backup
+
+    - name: Schedule a nightly backup
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/nail-soup-backup.timer
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Run the home K3s backup nightly
+
+          [Timer]
+          OnCalendar=*-*-* 03:00:00 UTC
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+
+    - name: Run and verify the first backup before enabling the timer
+      ansible.builtin.systemd_service:
+        name: nail-soup-backup.service
+        daemon_reload: true
+        state: started
+
+    - name: Enable the nightly backup timer
+      ansible.builtin.systemd_service:
+        name: nail-soup-backup.timer
+        enabled: true
+        state: started

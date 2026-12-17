@@ -1,0 +1,70 @@
+---
+- name: Load the version-controlled K3s release pins
+  ansible.builtin.include_vars:
+    file: ../../config/k3s-releases.json
+    name: k3s_releases
+
+- name: Detect an enrolled K3s executable before bootstrap writes
+  ansible.builtin.stat:
+    path: /usr/local/bin/k3s
+  register: existing_k3s_executable
+
+- name: Refuse implicit minor-version jumps through ordinary bootstrap
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import re, subprocess, sys
+        current = subprocess.check_output(['/usr/local/bin/k3s','--version'],text=True).splitlines()[0].split()[2]
+        parse = lambda value: tuple(map(int,re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)\+k3s(\d+)',value).groups()))
+        assert parse(current) == parse(sys.argv[1]), 'Use k3s-upgrade.yml for enrolled hosts; bootstrap cannot silently upgrade them'
+      - '{{ k3s_releases.defaultVersion }}'
+  when: existing_k3s_executable.stat.exists
+  changed_when: false
+
+- name: Install K3s host prerequisites
+  ansible.builtin.apt:
+    name: iptables
+    state: present
+
+- name: Write the K3s configuration
+  ansible.builtin.copy:
+    content: "{{ k3s_config | to_nice_yaml }}"
+    dest: /etc/rancher/k3s/config.yaml
+    mode: '0600'
+  register: k3s_config_file
+
+- name: Download the verified K3s x64 binary
+  ansible.builtin.get_url:
+    url: 'https://github.com/k3s-io/k3s/releases/download/{{ k3s_releases.defaultVersion | urlencode }}/k3s'
+    checksum: 'sha256:{{ k3s_releases.releases[k3s_releases.defaultVersion].sha256 }}'
+    dest: /usr/local/bin/k3s
+    mode: '0755'
+    timeout: 90
+  register: k3s_binary
+
+- name: Download the verified K3s service installer
+  ansible.builtin.get_url:
+    url: 'https://raw.githubusercontent.com/k3s-io/k3s/{{ k3s_releases.defaultVersion | urlencode }}/install.sh'
+    checksum: 'sha256:{{ k3s_releases.releases[k3s_releases.defaultVersion].installerSha256 }}'
+    dest: /usr/local/sbin/nail-soup-k3s-install.sh
+    mode: '0700'
+  register: k3s_installer
+
+- name: Register the K3s service when needed
+  ansible.builtin.command: /usr/local/sbin/nail-soup-k3s-install.sh {{ k3s_role }}
+  environment:
+    INSTALL_K3S_SKIP_DOWNLOAD: 'true'
+    INSTALL_K3S_SKIP_START: 'true'
+  when: k3s_installer.changed or (k3s_service + '.service') not in ansible_facts.services
+
+- name: Enable the service and apply configuration changes
+  ansible.builtin.systemd_service:
+    name: "{{ k3s_service }}"
+    daemon_reload: true
+    enabled: true
+    state: >-
+      {{ 'restarted' if (k3s_service + '.service') in ansible_facts.services and
+      (k3s_binary.changed or k3s_config_file.changed or k3s_installer.changed or
+      (worker_token is defined and worker_token.changed)) else 'started' }}

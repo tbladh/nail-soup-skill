@@ -1,0 +1,9 @@
+{% set alternate_link = '<br><a href="' ~ nexus_alternate_origin ~ '/">Alternative address &#8599;</a>' if nexus_alternate_origin is defined else '' %}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: home-nexus-web, namespace: platform-system}
+data:
+  home.html: {{ lookup('file', playbook_dir + '/../../apps/home-nexus/web/home.html') | replace('HOME_ACCESS_ORIGIN', nexus_access.issuer) | replace('apps.home.arpa', nexus_apps_domain) | replace('<!-- NEXUS_ALTERNATE_LINK -->', alternate_link) | to_json }}
+  status.js: {{ lookup('file', playbook_dir + '/../../apps/home-nexus/web/status.js') | replace('https://grafana.apps.home.arpa', nexus_frame_origin) | replace("const grafanaDashboard='nail-soup'", "const grafanaDashboard='" ~ (nexus_dashboard_uid | default('nail-soup')) ~ "'") | to_json }}
+  home.css: {{ lookup('file', playbook_dir + '/../../apps/home-nexus/web/home.css') | replace('apps.home.arpa', nexus_apps_domain) | to_json }}
+  default.conf: {{ lookup('file', playbook_dir + '/../../apps/home-nexus/web/nginx.conf') | replace('https://grafana.apps.home.arpa', nexus_frame_origin) | to_json }}

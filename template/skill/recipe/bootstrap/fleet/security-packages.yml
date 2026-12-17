@@ -1,0 +1,63 @@
+---
+- name: Apply observed APT security candidates on explicitly selected hosts
+  hosts: '{{ maintenance_targets | mandatory }}'
+  serial: 1
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Confirm independent key-based elevation and package database health
+      ansible.builtin.command: dpkg --audit
+      register: dpkg_audit
+      changed_when: false
+      failed_when: dpkg_audit.rc != 0 or dpkg_audit.stdout | length > 0
+
+    - name: Refresh signed APT metadata without upgrading packages
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 0
+        lock_timeout: 300
+
+    - name: Refresh the backend host security observation
+      ansible.builtin.systemd_service:
+        name: nail-soup-security.service
+        state: restarted
+
+    - name: Build exact package pins from the backend security evidence
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import json
+            data = json.load(open('/var/lib/nail-soup-observer/security.json'))
+            assert data['aptReadable'], 'APT evidence is unreadable'
+            print(json.dumps([p['package']+'='+p['fixed'] for p in data['securityUpdates']]))
+      register: security_package_plan
+      changed_when: false
+
+    - name: Report the exact signed package candidates
+      ansible.builtin.debug:
+        var: security_package_plan.stdout
+
+    - name: Apply the observed security fixes without removing packages
+      ansible.builtin.apt:
+        name: '{{ security_package_plan.stdout | from_json }}'
+        state: present
+        fail_on_autoremove: true
+        lock_timeout: 300
+        dpkg_options: force-confdef,force-confold
+      environment:
+        NEEDRESTART_MODE: l
+      when: security_package_plan.stdout | from_json | length > 0
+
+    - name: Refresh evidence after the package transaction
+      ansible.builtin.systemd_service:
+        name: nail-soup-security.service
+        state: restarted
+
+    - name: Verify the package database after the transaction
+      ansible.builtin.command: dpkg --audit
+      register: completed_audit
+      changed_when: false
+      failed_when: completed_audit.rc != 0 or completed_audit.stdout | length > 0

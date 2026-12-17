@@ -1,0 +1,69 @@
+---
+- name: Stage the isolated Home Access enrollment service
+  hosts: control
+  gather_facts: false
+  become: true
+  tasks:
+    - assert:
+        that:
+          - groups.control | length == 1
+          - home_access_archive is defined
+          - home_access_archive_sha256 is match('^[a-f0-9]{64}$')
+          - home_access_image is match('^docker.io/library/home-access@sha256:[a-f0-9]{64}$')
+          - home_access_origin is match('^https://[^/]+$')
+          - home_access_release_short is match('^[a-f0-9]{12}$')
+          - home_access_operator_networks | length > 0
+    - command: findmnt -rn -o UUID --mountpoint /srv/nail-soup-backup
+      register: backup_mount
+      changed_when: false
+      failed_when: backup_mount.stdout != backup_filesystem_uuid
+    - name: Check that this is a fresh staging deployment
+      command: k3s kubectl -n home-access get pvc identity-state -o name
+      register: previous_state
+      changed_when: false
+      failed_when: previous_state.rc not in [0, 1]
+    - assert:
+        that: previous_state.rc == 1
+        fail_msg: Existing identity state requires a verified pre-upgrade backup and explicit migration procedure; this first-install entry point will not overwrite it.
+    - copy:
+        src: '{{ home_access_archive }}'
+        dest: '/var/tmp/home-access-{{ home_access_release_short }}.tar.gz'
+        mode: '0600'
+    - stat:
+        path: '/var/tmp/home-access-{{ home_access_release_short }}.tar.gz'
+        checksum_algorithm: sha256
+      register: archive_integrity
+    - assert:
+        that: archive_integrity.stat.checksum == home_access_archive_sha256
+    - command:
+        argv: [k3s, ctr, images, import, --digests, '/var/tmp/home-access-{{ home_access_release_short }}.tar.gz']
+      changed_when: false
+    - command:
+        argv: [k3s, ctr, images, list, 'name==docker.io/library/home-access:{{ home_access_release_short }}']
+      register: imported_image
+      changed_when: false
+    - assert:
+        that:
+          - imported_image.stdout_lines | length == 2
+          - imported_image.stdout_lines[1].split()[2] == home_access_image.split('@')[1]
+    - command:
+        argv: [k3s, ctr, images, tag, 'docker.io/library/home-access:{{ home_access_release_short }}', '{{ home_access_image }}']
+    - name: Create only the namespace before validating namespaced objects
+      command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-home-access, -f, '-']
+        stdin: '{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"home-access","labels":{"nail-soup/telemetry":"enabled"}}}'
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-home-access, --dry-run=server, -f, '-']
+        stdin: "{{ lookup('template', '../../apps/home-access/deploy/enrollment.yaml.j2') }}"
+      changed_when: false
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-home-access, -f, '-']
+        stdin: "{{ {'apiVersion':'v1','kind':'List','items': lookup('template', '../../apps/home-access/deploy/enrollment.yaml.j2') | from_yaml_all | selectattr('kind', 'in', ['Namespace','PersistentVolumeClaim','NetworkPolicy','Job']) | list} | to_json }}"
+    - command:
+        argv: [k3s, kubectl, -n, home-access, wait, --for=condition=complete, 'job/initialize-{{ home_access_release_short }}', --timeout=240s]
+      changed_when: false
+    - command:
+        argv: [k3s, kubectl, apply, --server-side, --field-manager=nail-soup-home-access, -f, '-']
+        stdin: "{{ {'apiVersion':'v1','kind':'List','items': lookup('template', '../../apps/home-access/deploy/enrollment.yaml.j2') | from_yaml_all | selectattr('kind', 'in', ['Deployment','Service']) | list} | to_json }}"
+    - command: k3s kubectl -n home-access rollout status deployment/home-access --timeout=240s
+      changed_when: false

@@ -1,0 +1,5 @@
+{
+  "baseImage": "mcr.microsoft.com/dotnet/aspnet:10.0.16-noble@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7",
+  "runtimeIdentifier": "linux-x64",
+  "user": "1654"
+}

@@ -1,0 +1,38 @@
+---
+- name: Validate the explicitly chosen K3s upgrade release
+  hosts: control:workers
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.include_vars:
+        file: ../../config/k3s-releases.json
+        name: k3s_releases
+    - ansible.builtin.assert:
+        that:
+          - groups.control | length == 1
+          - k3s_target_version is defined
+          - k3s_target_version in k3s_releases.releases
+
+- name: Preserve and upgrade the single SQLite control plane
+  hosts: control
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Verify an encrypted pre-upgrade backup by restoring it in scratch space
+      ansible.builtin.script: ../fleet/maintenance-snapshot.py
+      args: {executable: python3}
+      register: snapshot
+    - ansible.builtin.debug: var=snapshot.stdout
+    - ansible.builtin.include_tasks: k3s-upgrade-node.yml
+      vars: {upgrade_service: k3s}
+
+- name: Upgrade workers only after the control plane is ready
+  hosts: workers
+  become: true
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.include_tasks: k3s-upgrade-node.yml
+      vars: {upgrade_service: k3s-agent}

@@ -1,0 +1,27 @@
+- name: Create the public tokenizer artifact directory
+  file: {path: /var/lib/nail-soup-tokenizers, state: directory, owner: root, group: root, mode: '0755'}
+- name: Validate immutable tokenizer references
+  assert:
+    that:
+      - item.tokenizer.identifier is match('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+      - item.tokenizer.revision is match('^[a-f0-9]{40}$')
+      - item.tokenizer_sha256 is match('^[a-f0-9]{64}$')
+  loop: "{{ ai_backends | map(attribute='models') | flatten | selectattr('tokenizer','defined') | list }}"
+- name: Prepare the immutable Hugging Face cache layout
+  file:
+    path: '/var/lib/nail-soup-tokenizers/hub/models--{{ item.tokenizer.identifier | replace("/","--") }}/snapshots/{{ item.tokenizer.revision }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: "{{ ai_backends | map(attribute='models') | flatten | selectattr('tokenizer','defined') | list }}"
+- name: Fetch public tokenizer data with a verified checksum, never model input
+  get_url:
+    url: 'https://huggingface.co/{{ item.tokenizer.identifier }}/resolve/{{ item.tokenizer.revision }}/tokenizer.json'
+    dest: '/var/lib/nail-soup-tokenizers/hub/models--{{ item.tokenizer.identifier | replace("/","--") }}/snapshots/{{ item.tokenizer.revision }}/tokenizer.json'
+    checksum: 'sha256:{{ item.tokenizer_sha256 }}'
+    owner: root
+    group: root
+    mode: '0644'
+    timeout: 60
+  loop: "{{ ai_backends | map(attribute='models') | flatten | selectattr('tokenizer','defined') | list }}"

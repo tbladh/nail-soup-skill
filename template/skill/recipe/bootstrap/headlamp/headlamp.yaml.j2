@@ -1,0 +1,141 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: headlamp, namespace: platform-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: home-access-headlamp-operator}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects:
+  - {kind: User, apiGroup: rbac.authorization.k8s.io, name: 'home-access:{{ headlamp_access.allowedSubject }}'}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: headlamp-oidc-trust, namespace: platform-system}
+data:
+  root-ca.crt: {{ lookup('file', headlamp_ca_file) | to_json }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: headlamp, namespace: platform-system}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: headlamp}}
+  template:
+    metadata:
+      labels: {app: headlamp}
+      annotations:
+        nail-soup/authentication: home-access-oidc
+        nail-soup/credential-version: '{{ headlamp_credential_version.stdout }}'
+    spec:
+      serviceAccountName: headlamp
+      securityContext: {fsGroup: 101, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: headlamp
+          image: ghcr.io/headlamp-k8s/headlamp:v0.46.0@sha256:8a0ef97527544baa2b35825940ddf4db6e2d09c30cd5aa31fd269ff604cc8b75
+          args:
+            - -in-cluster
+            - -in-cluster-context-name=main
+            - -oidc-client-id=headlamp
+            - -oidc-idp-issuer-url={{ headlamp_access.issuer }}/
+            - -oidc-callback-url={{ headlamp_access.origin }}/oidc-callback
+            - -oidc-scopes=profile,offline_access
+            - -oidc-ca-file=/trust/root-ca.crt
+            - -oidc-use-pkce=true
+            - -oidc-auto-login=true
+            - -session-ttl=14400
+          env:
+            - {name: HEADLAMP_STATIC_PLUGINS_DIR, value: ''}
+            - {name: XDG_CONFIG_HOME, value: /tmp/headlamp-config}
+            - {name: XDG_CACHE_HOME, value: /tmp/headlamp-cache}
+            - name: HEADLAMP_CONFIG_OIDC_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: headlamp-oidc, key: client_secret}}
+          ports: [{name: http, containerPort: 4466}]
+          startupProbe: {httpGet: {path: /, port: http}, failureThreshold: 45, periodSeconds: 2}
+          readinessProbe: {httpGet: {path: /, port: http}}
+          livenessProbe: {httpGet: {path: /, port: http}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 101
+          resources: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 256Mi}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: trust, mountPath: /trust, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+        - {name: trust, configMap: {name: headlamp-oidc-trust}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: headlamp, namespace: platform-system}
+spec:
+  selector: {app: headlamp}
+  ports: [{port: 80, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: headlamp-ingress, namespace: platform-system}
+spec:
+  podSelector: {matchLabels: {app: headlamp}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/instance: traefik-kube-system, app.kubernetes.io/name: traefik}}
+      ports: [{protocol: TCP, port: 4466}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: apps-headlamp
+  namespace: platform-system
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: 'true'
+{% if headlamp_restriction_middleware | default('') %}
+    nail-soup/probe-access: network-restricted
+    traefik.ingress.kubernetes.io/router.middlewares: {{ headlamp_restriction_middleware | to_json }}
+{% endif %}
+
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ headlamp_access.origin | urlsplit('hostname') }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: headlamp, port: {number: 80}}}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: headlamp-canonical, namespace: platform-system}
+spec:
+  redirectRegex:
+    regex: '^https?://{{ headlamp_access.aliasHost | regex_escape }}/(.*)'
+    replacement: '{{ headlamp_access.origin }}/${1}'
+    permanent: true
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: headlamp-https
+  namespace: platform-system
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: 'true'
+    traefik.ingress.kubernetes.io/router.middlewares: platform-system-headlamp-canonical@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls: [{hosts: ['{{ headlamp_access.aliasHost }}'], secretName: site-web-tls}]
+  rules:
+    - host: {{ headlamp_access.aliasHost }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: headlamp, port: {number: 80}}}

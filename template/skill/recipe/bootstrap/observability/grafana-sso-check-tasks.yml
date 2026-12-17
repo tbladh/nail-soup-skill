@@ -1,0 +1,26 @@
+---
+- name: Verify the applied Grafana identity boundary and revoke changed admissions
+  when: grafana_sso_config is defined
+  block:
+    - ansible.builtin.file:
+        path: /usr/local/lib/home-grafana-sso
+        state: directory
+        owner: root
+        mode: '0700'
+    - ansible.builtin.copy:
+        src: '{{ item }}'
+        dest: '/usr/local/lib/home-grafana-sso/{{ item }}'
+        owner: root
+        mode: '0600'
+      loop: [grafana_sso.py, grafana-sso-check.py, grafana_defaults.py]
+    - ansible.builtin.copy:
+        src: '{{ grafana_sso_config }}'
+        dest: /usr/local/lib/home-grafana-sso/policy.json
+        owner: root
+        mode: '0600'
+    - ansible.builtin.command:
+        argv: [python3, /usr/local/lib/home-grafana-sso/grafana-sso-check.py, --policy, /usr/local/lib/home-grafana-sso/policy.json]
+      register: grafana_sso_application
+      changed_when: >-
+        (grafana_sso_application.stdout | from_json).affectedUsersLoggedOut > 0 or
+        (grafana_sso_application.stdout | from_json).homeDashboard.changed
